@@ -12,6 +12,7 @@ import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 import { WebProxy } from '../interface/WebProxy';
 import { common, EmbeddedUIExtensionAbility, UIExtensionContentSession } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 
 const TAG: string = 'WebBaseExtensionAbility';
 
@@ -27,7 +28,7 @@ export class WebBaseExtensionAbility extends EmbeddedUIExtensionAbility implemen
   protected hideTitleBar: boolean = true;
 
   // Electron
-  protected cmdArgs: string[] = [];
+  protected cmdArgs: Array<string> = [];
   protected minimizable: boolean = !this.hideTitleBar;
   protected maximizable: boolean = !this.hideTitleBar;
   protected closable: boolean = !this.hideTitleBar;
@@ -61,12 +62,8 @@ export class WebBaseExtensionAbility extends EmbeddedUIExtensionAbility implemen
       if (want.parameters['closable'] !== undefined) {
         this.closable = want.parameters['closable'] as boolean;
       }
-      if (want.parameters["cmdArgs"] !== undefined) {
-        (want.parameters["cmdArgs"] as string[]).forEach((arg: string) => {
-          this.cmdArgs.push(arg);
-        });
-        LogUtil.info(TAG, 'cmdArgs = ' + JSON.stringify(this.cmdArgs));
-      }
+      let args = want.parameters['cmdArgs'];
+      this.cmdArgs = CmdArgsHelper.getCmdArgs(args);
     }
 
     if (want["uri"]) {
@@ -129,6 +126,22 @@ export class WebBaseExtensionAbility extends EmbeddedUIExtensionAbility implemen
         decorEnabled: false
       };
       windowProxy?.createSubWindowWithOptions(name, subWindowOpts)
+        .then((data: window.Window) => {
+          resolve(data);
+        }).catch((error: BusinessError) => {
+        reject(error);
+      })
+    });
+  }
+
+  createSubWindowWithOptions(name: string, options: window.SubWindowOptions): Promise<window.Window> {
+    return new Promise<window.Window>((resolve, reject) => {
+      if (!this.session) {
+        reject('Failed to get Session');
+        return;
+      }
+      const windowProxy = this.session.getUIExtensionWindowProxy();
+      windowProxy?.createSubWindowWithOptions(name, options)
         .then((data: window.Window) => {
           resolve(data);
         }).catch((error: BusinessError) => {

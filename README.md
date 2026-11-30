@@ -36,7 +36,7 @@ ohos.permission.FILE_ACCESS_PERSIST
 项目当前使用的版本是`v34.8.5`，[下载地址](https://devcloud.cn-north-4.huaweicloud.com/codehub/project/b19f5ea8ffd4492ea8c06ca2ebf3f858/codehub/2821214/home?ref=electron34-release&filePath=v34.8.5-20260729.1-release.zip&isFile=true)
 
 ### 参考
-[ohos electron](https://gitcode.com/openharmony-sig/electron)
+[ohos electron](https://gitcode.com/CPF-Electron/Electron)
 
 ### 联系我们
 微信：wfchat 或 wildfirechat

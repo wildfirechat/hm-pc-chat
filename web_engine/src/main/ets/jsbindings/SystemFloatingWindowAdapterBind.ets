@@ -29,8 +29,8 @@ function hideWindow(id: number) {
 
 function setBounds(id: number,
                    bounds: WindowBound,
-                   onCompleted: (ret: boolean) => void) {
-  implSystemFloatingWindowAdapter().setBounds(id, bounds, onCompleted);
+                   callback: (bounds: WindowBound | undefined) => void) {
+  implSystemFloatingWindowAdapter().setBounds(id, bounds, callback);
 }
 
 function setWindowLimits(minWidth: number, minHeight: number, maxWidth: number, maxHeight: number, id: number) {
@@ -39,6 +39,18 @@ function setWindowLimits(minWidth: number, minHeight: number, maxWidth: number, 
 
 function setEnabled(enable: boolean, id: number): boolean {
   return implSystemFloatingWindowAdapter().setEnabled(enable, id);
+}
+
+function setBackgroundColor(id: number, argbColor: number) {
+  implSystemFloatingWindowAdapter().setBackgroundColor(id, argbColor);
+}
+
+function setOpacity(id: number, opacity: number) {
+  implSystemFloatingWindowAdapter().setOpacity(id, opacity);
+}
+
+function setContentProtection(id: number, enable: boolean) {
+  implSystemFloatingWindowAdapter().setContentProtection(id, enable);
 }
 
 function startWindowMoving(id: number) {
@@ -62,6 +74,9 @@ export class SystemFloatingWindowAdapterBind {
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetBounds", setBounds);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetWindowLimits", setWindowLimits);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetEnabled", setEnabled);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.SetBackgroundColor", setBackgroundColor);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.SetOpacity", setOpacity);
+    JsBindingUtils.bindFunction("SystemFloatingWindow.SetContentProtection", setContentProtection);
     JsBindingUtils.bindFunction("SystemFloatingWindow.StartWindowMoving", startWindowMoving);
     JsBindingUtils.bindFunction("SystemFloatingWindow.GetOriginWindowId", getOriginWindowId);
     JsBindingUtils.bindFunction("SystemFloatingWindow.SetWindowShadow", setWindowShadow);

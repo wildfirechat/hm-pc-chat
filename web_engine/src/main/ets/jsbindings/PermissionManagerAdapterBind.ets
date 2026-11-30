@@ -10,7 +10,7 @@ function implPermissionManagerAdapter(): PermissionManagerAdapter {
   return Inject.getOrCreate(PermissionManagerAdapter);
 }
 
-function requestPermissions(permissionType: string, callback: ((permissionGranted: number) => void) | undefined | null) {
+function requestPermissions(permissionType: string, callback: (permissionGranted: number) => void) {
   implPermissionManagerAdapter().requestPermissions(permissionType, callback);
 }
 

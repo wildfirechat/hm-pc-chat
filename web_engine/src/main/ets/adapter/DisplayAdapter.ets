@@ -4,7 +4,7 @@
 
 import { inject, injectable } from 'inversify';
 import { BusinessError } from '@ohos.base';
-import display from '@ohos.display';
+import { display } from '@kit.ArkUI';
 import { BaseAdapter } from '../common/BaseAdapter';
 import LogUtil from '../utils/LogUtil';
 import LogMethod from '../common/LogDecorator';
@@ -12,11 +12,34 @@ import { ContextAdapter } from './ContextAdapter';
 import { common } from '@kit.AbilityKit';
 import { WindowBound } from '../interface/CommonInterface';
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
+import window from '@ohos.window';
+import Inject from '../common/InjectModule';
 
 export interface CompleteDisplay {
   id: number;
   baseDisplay: display.Display | undefined;
   availArea: display.Rect | undefined;
+}
+
+export interface BrightnessInfo {
+  currentHeadroom: number;
+  maxHeadroom: number;
+  sdrNits: number;
+}
+
+export function IsGlobalPositionDisabled(): boolean {
+  return Inject.get(DisplayAdapter)?.IsGlobalPositionDisabled() ?? true;
+}
+
+export function getValidWindowRect(prop: window.WindowProperties): window.Rect {
+  if (IsGlobalPositionDisabled()) {
+    return prop.windowRect;
+  }
+  if (prop.globalDisplayRect === undefined) {
+    LogUtil.error('DisplayAdapter', 'getWindowRect: globalDisplayRect is undefined');
+    return prop.windowRect;
+  }
+  return prop.globalDisplayRect;
 }
 
 @injectable()
@@ -29,10 +52,17 @@ export class DisplayAdapter extends BaseAdapter {
   private statusBarHeight: number = 0;
   private isAvailableAreaMonitor: boolean = false;
   private deviceInfoAdapter: DeviceInfoAdapter;
+  private isGlobalPositionEnabled: boolean = false;
   private static invalidDisplay: CompleteDisplay = {
     id: -1,
     baseDisplay: undefined,
     availArea: undefined,
+  };
+
+  private static invalidBrightnessInfo: BrightnessInfo = {
+    currentHeadroom: -1,
+    maxHeadroom: -1,
+    sdrNits: -1,
   };
 
   constructor(@inject(ContextAdapter) ctxAdapter: ContextAdapter,
@@ -76,6 +106,27 @@ export class DisplayAdapter extends BaseAdapter {
       LogUtil.error(DisplayAdapter.TAG,
         'Failed to obtain the default display object. Code: ' + JSON.stringify(exception));
       callback(DisplayAdapter.invalidDisplay);
+    }
+  }
+
+  @LogMethod
+  getBrightnessInfo(displayId: number, callback: (brightnessInfo: BrightnessInfo) => void) {
+    try {
+      let displayBrightnessInfo = display.getBrightnessInfo(displayId);
+      if (!displayBrightnessInfo) {
+        LogUtil.error(DisplayAdapter.TAG, 'Failed to displayBrightnessInfo.');
+        return;
+      }
+      let brightnessInfo: BrightnessInfo = {
+        currentHeadroom: displayBrightnessInfo.currentHeadroom,
+        maxHeadroom: displayBrightnessInfo.maxHeadroom,
+        sdrNits: displayBrightnessInfo.sdrNits,
+      }
+      callback(brightnessInfo);
+    } catch (exception) {
+      LogUtil.error(DisplayAdapter.TAG,
+        'Failed to obtain the default display object. Code: ' + JSON.stringify(exception));
+      callback(DisplayAdapter.invalidBrightnessInfo);
     }
   }
  
@@ -138,6 +189,28 @@ export class DisplayAdapter extends BaseAdapter {
       display.on("change", this.onChangeCallback);
     } catch (exception) {
       LogUtil.error(DisplayAdapter.TAG, 'Failed to register callback. Code: ' + JSON.stringify(exception));
+    }
+    this.registerFoldStatusMonitor();
+  }
+
+  // App fold posture: only foldable devices have FoldStatus. Seed the initial
+  // value (display.on('foldStatusChange') does not fire on register) then
+  // forward every change to native. FoldStatus is ETS-only (the native SDK
+  // exposes FoldDisplayMode only); getFoldStatus/foldStatusChange are
+  // @since 10 / crossplatform @since 20, so guard the whole block.
+  private registerFoldStatusMonitor() {
+    try {
+      if (!display.isFoldable()) {
+        return;
+      }
+      this.nativeContext.OnFoldStatusInit(display.getFoldStatus());
+      display.on('foldStatusChange', (status: display.FoldStatus) => {
+        LogUtil.info(DisplayAdapter.TAG, '[fold] foldStatusChange: ' + status);
+        this.nativeContext.OnFoldStatusChangeCallback(status);
+      });
+    } catch (exception) {
+      LogUtil.error(DisplayAdapter.TAG,
+        '[fold] Failed to register foldStatusChange. Code: ' + JSON.stringify(exception));
     }
   }
 
@@ -284,5 +357,14 @@ export class DisplayAdapter extends BaseAdapter {
     } catch (exception) {
       LogUtil.error(DisplayAdapter.TAG, 'Failed to update available area by status bar. Code: ' + JSON.stringify(exception));
     }
+  }
+
+  public setGlobalPositionEnabled(enable: boolean) {
+    LogUtil.info(DisplayAdapter.TAG, `setGlobalPositionEnabled(${enable})`);
+    this.isGlobalPositionEnabled = enable;
+  }
+
+  public IsGlobalPositionDisabled(): boolean {
+    return !this.isGlobalPositionEnabled;
   }
 }

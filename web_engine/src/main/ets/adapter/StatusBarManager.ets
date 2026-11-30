@@ -13,6 +13,7 @@ import LogMethod from '../common/LogDecorator';
 import emitter from '@ohos.events.emitter';
 import { ContextAdapter } from './ContextAdapter';
 import { deviceInfo } from '@kit.BasicServicesKit';
+import { common } from '@kit.AbilityKit';
 
 const TAG: string = 'statusBar';
 const TRAY_IMAGE_EDITABLE: boolean = false;
@@ -44,6 +45,7 @@ interface MenuRawData {
 export class StatusBarManagerAdapter extends BaseAdapter {
   private TITLE: string = '';
   private isCreated: boolean = false;
+  private autoCreatedForHiddenWindow: boolean = false;
   private quickOperationHeight: number = 100;
   private leftClickCallback: Function | undefined;
   private rightMenuCallback: Function | undefined;
@@ -54,6 +56,45 @@ export class StatusBarManagerAdapter extends BaseAdapter {
   ) {
     super();
     this.ctxAdapter = ctxAdapter;
+  }
+
+  hasStatusBarItem(): boolean {
+    return this.isCreated;
+  }
+
+  async ensureForHiddenWindow(context: common.UIAbilityContext, onClick: () => void): Promise<boolean> {
+    if (this.isCreated) {
+      if (this.autoCreatedForHiddenWindow) {
+        this.leftClickCallback = onClick;
+      }
+      return true;
+    }
+    try {
+      const iconData = context.resourceManager.getMediaContentSync(context.abilityInfo.iconId);
+      const source = image.createImageSource(iconData.buffer);
+      const icon = await source.createPixelMap();
+      return new Promise<boolean>((resolve) => {
+        statusBarManager.addToStatusBar(context, {
+          icons: { white: icon, black: icon },
+          quickOperation: {
+            title: context.abilityInfo.label || context.applicationInfo.label || context.abilityInfo.name,
+            height: this.quickOperationHeight,
+            moduleName: context.abilityInfo.moduleName,
+            abilityName: ''
+          },
+          statusBarGroupMenu: []
+        }, () => {
+          this.isCreated = true;
+          this.autoCreatedForHiddenWindow = true;
+          this.leftClickCallback = onClick;
+          statusBarManager.on('statusBarIconClick', () => this.leftClickCallback?.());
+          resolve(true);
+        });
+      });
+    } catch (err) {
+      LogUtil.error(TAG, `ensureForHiddenWindow failed: ${JSON.stringify(err)}`);
+      return false;
+    }
   }
 
 @LogMethod
@@ -76,7 +117,8 @@ async SetImage(
 
   if (!this.isCreated) {
     try {
-      statusBarManager.addToStatusBar(this.ctxAdapter.getActiveContext(), {
+      const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+      statusBarManager.addToStatusBar(context, {
         icons: {
           white: whiteTrayIcon,
           black: blackTrayIcon ?? whiteTrayIcon
@@ -84,7 +126,7 @@ async SetImage(
         quickOperation: {
           title: this.TITLE,
           height: this.quickOperationHeight,
-          moduleName: "electron",
+          moduleName: context.abilityInfo.moduleName,
           abilityName: "",
         },
         statusBarGroupMenu: [],
@@ -107,6 +149,13 @@ async SetImage(
     }
   } else {
     try {
+      if (this.autoCreatedForHiddenWindow) {
+        this.autoCreatedForHiddenWindow = false;
+        this.leftClickCallback = callback;
+        statusBarManager.on('rightMenuClick', (eventData: emitter.EventData) => {
+          this.rightMenuCallback?.(Number(eventData?.data?.menuCode));
+        });
+      }
       statusBarManager.updateStatusBarIcon(this.ctxAdapter.getActiveContext(), {
         white: whiteTrayIcon,
         black: blackTrayIcon ?? whiteTrayIcon
@@ -161,6 +210,7 @@ async SetImage(
       try {
         statusBarManager.removeFromStatusBar(this.ctxAdapter.getActiveContext(), () => {
           this.isCreated = false;
+          this.autoCreatedForHiddenWindow = false;
           onCompleted && onCompleted(true);
         });
       } catch (err) {
@@ -211,7 +261,7 @@ async SetImage(
   private transformMenuItem(jsonItem: MenuRawData): statusBarManager.StatusBarMenuItem | statusBarManager.StatusBarSubMenuItem {
     const menuAction: statusBarManager.StatusBarMenuAction = {
       abilityName: 'StatusBarEntryAbility',
-      moduleName: 'entry',
+      moduleName: (this.ctxAdapter.getActiveContext() as common.UIAbilityContext).abilityInfo.moduleName,
       notifyOnly: true,
       menuCode: jsonItem.commandId?.toString()
     };

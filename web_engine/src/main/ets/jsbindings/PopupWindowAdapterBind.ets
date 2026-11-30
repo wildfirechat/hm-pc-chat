@@ -32,12 +32,37 @@ function activateWindow(id: number) {
 }
 
 function setBounds(id: number,
-                   bounds: WindowBound) {
-  implPopupWindowAdapter().setBounds(id, bounds);
+                   bounds: WindowBound,
+                   callback: (bounds: WindowBound | undefined) => void) {
+  implPopupWindowAdapter().setBounds(id, bounds, callback);
 }
 
 function setWindowLimits(minWidth: number, minHeight: number, maxWidth: number, maxHeight: number, id: number) {
   implPopupWindowAdapter().setWindowLimits(minWidth, minHeight, maxWidth, maxHeight, id);
+}
+
+function setEnabled(enable: boolean, id: number): boolean {
+  return implPopupWindowAdapter().setEnabled(enable, id);
+}
+
+function setBackgroundColor(id: number, argbColor: number) {
+  implPopupWindowAdapter().setBackgroundColor(id, argbColor);
+}
+
+function setOpacity(id: number, opacity: number) {
+  implPopupWindowAdapter().setOpacity(id, opacity);
+}
+
+function setContentProtection(id: number, enable: boolean) {
+  implPopupWindowAdapter().setContentProtection(id, enable);
+}
+
+function startWindowMoving(id: number) {
+  implPopupWindowAdapter().startWindowMoving(id);
+}
+
+function getOriginWindowId(id: number): number {
+  return implPopupWindowAdapter().getOriginWindowId(id);
 }
 
 function setWindowShadow(id: number, hasShadow: boolean) {
@@ -53,6 +78,12 @@ export class PopupWindowAdapterBind {
     JsBindingUtils.bindFunction("PopupWindow.ActivateWindow", activateWindow);
     JsBindingUtils.bindFunction("PopupWindow.SetBounds", setBounds);
     JsBindingUtils.bindFunction("PopupWindow.SetWindowLimits", setWindowLimits);
+    JsBindingUtils.bindFunction("PopupWindow.SetEnabled", setEnabled);
+    JsBindingUtils.bindFunction("PopupWindow.SetBackgroundColor", setBackgroundColor);
+    JsBindingUtils.bindFunction("PopupWindow.SetOpacity", setOpacity);
+    JsBindingUtils.bindFunction("PopupWindow.SetContentProtection", setContentProtection);
+    JsBindingUtils.bindFunction("PopupWindow.StartWindowMoving", startWindowMoving);
+    JsBindingUtils.bindFunction("PopupWindow.GetOriginWindowId", getOriginWindowId);
     JsBindingUtils.bindFunction("PopupWindow.SetWindowShadow", setWindowShadow);
   }
 }

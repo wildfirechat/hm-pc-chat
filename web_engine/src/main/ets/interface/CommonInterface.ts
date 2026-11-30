@@ -8,6 +8,7 @@ import type GestureEvent from '@ohos.multimodalInput.gestureEvent';
 import type ConfigurationConstant from '@ohos.app.ability.ConfigurationConstant';
 import type common from '@ohos.app.ability.common';
 import type window from '@ohos.window';
+import print from '@ohos.print';
 
 export interface ILoginInfo {
   status: boolean;
@@ -63,7 +64,7 @@ export interface WindowLimits {
 export interface NativeContext {
   runBrowser: (vec_args: string[]) => void;
   BrowserDestroyed: () => boolean;
-  runOtherProcessType: (processType: number) => void;
+  runArkProcess: (entryParams: string, fdsFrom: number[], fdsTo: number[]) => void;
   registerLifecycle: () => void;
   openFile: (filePath: string) => void;
   readImageFromReceiver: (receiver: image.ImageReceiver) => image.Image;
@@ -96,13 +97,20 @@ export interface NativeContext {
   OnNotificationButtonClickCallback: (id: number, buttonIndex) => void;
   OnAvailableAreaChangeCallback: (availableArea: WindowBound, displayId: number) => void;
   OnDisplayChangeCallback: (even: string, id: number) => void;
+  OnFoldStatusInit: (status: number) => void;
+  OnFoldStatusChangeCallback: (status: number) => void;
   ExecuteCommand: (id: number, param: CommandParameter) => CommandResult;
   GetBrowserCloseResponse: (id: number) => BrowserCloseResponse;
   GetAppCloseResponse: () => BrowserCloseResponse;
+  GetSavedContinueData: () => string;
+  SetPendingContinueData: (data: string) => void;
+  SetPendingContinueFile: (fileInfo: string) => void;
+  GetTrayExitResponse: () => TrayExitResponse;
   RegisterWindowEventFilter: (origin_window_id: number) => void;
   ClearWindowEventFilter: (origin_window_id: number) => void;
   OnCaptionButtonRectChange: (id: string, event: CaptionButtonRect) => void;
   UpdateWindowDeviceModeSwitchCB: (mode: DeviceMode) => void;
+  UpdateDisplayBrightnessCB: (display_brightness: string) => void;
   SetSystemWindowLimits: (windowLimits: WindowLimits) => void;
   OnWindowDisplayIdChange: (xcomponent_id: string, display_id: number) => void;
   OnDeviceModeChange: (id: string, event: ChangeEventType, status: window.WindowStatusType) => void;
@@ -110,7 +118,10 @@ export interface NativeContext {
   OnBackToLastPage: (id: string) => void;
   GetLastActiveWidgetId: () => number;
   OnAbilityStartedCB: (id: string) => void;
+  OnSharedDataReceived: (sharedDataJson: string) => void;
   IsSupportNodeHandleFeature: () => boolean;
+  ShouldDisableJit: () => boolean;
+  GetDevCommandLines: () => string[];
 }
 
 export interface IParams {
@@ -272,6 +283,7 @@ export interface NewWindowParam {
   closable: boolean,
   always_on_top: boolean,
   resizable: boolean,
+  focusable: boolean,
   is_modal: boolean,
   is_panel: boolean,
   display_id: number,
@@ -305,6 +317,39 @@ export interface PointCoordinate {
   x: number
   y: number,
   displayId: number,
+}
+
+export interface PrintJobData {
+  printerId: string,
+  jobName: string,
+  copyNumber: number,
+  isLandscape: boolean,
+  colorMode: print.PrintColorMode,
+  duplexMode: print.PrintDuplexMode,
+  pageSize: PrintPageSize
+  jobId: string,
+  binaryData: ArrayBuffer,
+  printQuality: print.PrintQuality,
+  mediaType: string,
+  isBorderless: boolean,
+  isAutoRotate: boolean,
+  isReverse: boolean,
+  isCollate: boolean,
+  isSequential: boolean,
+  options: string
+}
+
+export interface PrintPageSize {
+  id: string,
+  name: string,
+  width: number,
+  height: number
+}
+
+export enum TrayExitResponse {
+  kUndetermined,
+  kPrevented,
+  kAllowed
 }
 
 export enum BrowserCloseResponse {
@@ -361,4 +406,3 @@ export const kAbilityMap = new Map<AbilityType, string>([
   [AbilityType.kStatelessAbility, 'StatelessAbility'],
   [AbilityType.kTaskManagerAbility, 'TaskManagerAbility']
 ])
-

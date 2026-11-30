@@ -12,7 +12,7 @@ import { ConfigurationConstant, Configuration, AbilityConstant } from '@kit.Abil
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter';
 import lazy { CommonDependencyProvider } from '../common/CommonDependencyProvider';
 import lazy { GlobalThisHelper } from '../utils/GlobalThisHelper';
-import lazy { NativeContext, BrowserCloseResponse } from '../interface/CommonInterface';
+import lazy { NativeContext, BrowserCloseResponse, TrayExitResponse } from '../interface/CommonInterface';
 
 const DELAYED_TIME = 0;
 const TAG: string = 'WebAbilityStage';
@@ -69,18 +69,44 @@ export class WebAbilityStage extends AbilityStage {
   }
 
   async onPrepareTerminationAsync(): Promise<AbilityConstant.PrepareTermination> {
-    LogUtil.info(TAG, "ability stage prepare to quit async and app exit");
+    LogUtil.info(TAG, "ability stage prepare to quit async - tray quit request");
+    
     if (!this.nativeContext) {
       this.nativeContext = JsBindingUtils.getNativeContext(ContextType.kMainProcess);
     }
-    if (GlobalThisHelper.isLaunched()) {
-      this.nativeContext?.ExecuteCommand(
-        CommandType.kAppExit, { is_sync: false });
-    } else {
+    
+    if (!GlobalThisHelper.isLaunched()) {
       return AbilityConstant.PrepareTermination.TERMINATE_IMMEDIATELY;
     }
-    let response: BrowserCloseResponse = BrowserCloseResponse.kUndetermined;
+
+    LogUtil.info(TAG, "sending tray quit request to JS layer");
+    this.nativeContext?.ExecuteCommand(
+      CommandType.kTrayQuitRequest, { is_sync: false });
+    
+    let trayExitResponse: TrayExitResponse = TrayExitResponse.kUndetermined;
     let cnt = 0;
+    for (let i = 0; i < WebAbilityStage.MAXIMUM_NUM_OF_SLEEP_CYCLES; i++) {
+      cnt++;
+      await this.sleep(WebAbilityStage.SLEEP_INTERVAL_MS);
+      trayExitResponse = this.nativeContext.GetTrayExitResponse();
+      if (trayExitResponse !== TrayExitResponse.kUndetermined) {
+        break;
+      }
+    }
+    
+    LogUtil.info(TAG, `tray quit response: ${trayExitResponse} after ${cnt} checks`);
+    
+    if (trayExitResponse === TrayExitResponse.kPrevented || trayExitResponse === TrayExitResponse.kUndetermined) {
+      LogUtil.info(TAG, "tray quit blocked by JS or timeout, returning CANCEL");
+      return AbilityConstant.PrepareTermination.CANCEL;
+    }
+    
+    LogUtil.info(TAG, "tray quit allowed, proceeding with standard quit flow");
+    this.nativeContext?.ExecuteCommand(
+      CommandType.kAppExit, { is_sync: false });
+    
+    let response: BrowserCloseResponse = BrowserCloseResponse.kUndetermined;
+    cnt = 0;
     for (let i = 0; i < WebAbilityStage.MAXIMUM_NUM_OF_SLEEP_CYCLES; i++) {
       cnt++;
       await this.sleep(WebAbilityStage.SLEEP_INTERVAL_MS);
@@ -89,8 +115,11 @@ export class WebAbilityStage extends AbilityStage {
         break;
       }
     }
-    LogUtil.info(TAG, "ability stage prepare to quit async done response:" + response + " cnt:" + cnt);
-    if (response === BrowserCloseResponse.kClosingContinue || response === BrowserCloseResponse.kClosed) {
+    
+    LogUtil.info(TAG, `app exit response: ${response} cnt: ${cnt}`);
+    
+    if (response === BrowserCloseResponse.kClosingContinue ||
+        response === BrowserCloseResponse.kClosed) {
       return AbilityConstant.PrepareTermination.TERMINATE_IMMEDIATELY;
     }
     return AbilityConstant.PrepareTermination.CANCEL;
@@ -116,7 +145,7 @@ export class WebAbilityStage extends AbilityStage {
         ns.JsBindingMethod.bind();
         this.nativeThemeAdapter = Inject.get(NativeThemeAdapter);
       }).catch(()=>{
-        console.log('import failed');
+        LogUtil.error(TAG, 'runTaskAsync: import JsBindingMethod failed');
       });
     }, DELAYED_TIME)
   }

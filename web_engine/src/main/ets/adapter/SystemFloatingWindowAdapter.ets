@@ -6,7 +6,7 @@ import { inject, injectable } from 'inversify';
 import { BusinessError } from '@ohos.base';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { window } from '@kit.ArkUI';
-import { BaseWindowAdapter } from '../common/BaseWindowAdapter';
+import { BaseAdapter } from '../common/BaseAdapter';
 import LogUtil from '../utils/LogUtil';
 import { AbilityManager } from '../common/AbilityManager';
 import LogMethod from '../common/LogDecorator';
@@ -15,11 +15,13 @@ import lazy { SystemFloatingWindowManager } from '../common/SystemFloatingWindow
 import lazy { ContextAdapter } from './ContextAdapter';
 import { common } from '@kit.AbilityKit';
 import { WindowStyle, IStyleData, IUpdateStyle } from '../common/WindowStyle';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'SystemFloatingWindowWindow';
 
 @injectable()
-export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
+export class SystemFloatingWindowAdapter extends BaseAdapter {
+  private ctxAdapter: ContextAdapter;
   private abilityManager: AbilityManager;
   private systemFloatingWindowManager: SystemFloatingWindowManager;
 
@@ -28,7 +30,8 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
     @inject(AbilityManager) abilityManager: AbilityManager,
     @inject(SystemFloatingWindowManager) systemFloatingWindowManager: SystemFloatingWindowManager,
   ) {
-    super(ctxAdapter);
+    super();
+    this.ctxAdapter = ctxAdapter;
     this.abilityManager = abilityManager;
     this.systemFloatingWindowManager = systemFloatingWindowManager;
   }
@@ -80,9 +83,10 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
       try {
         data.on('windowSizeChange', (size) => {
           const windowProp = data.getWindowProperties();
+          const rect = getValidWindowRect(windowProp);
           let windowBound: WindowBound = {
-            left: windowProp.windowRect.left + windowProp.drawableRect.left,
-            top: windowProp.windowRect.top + windowProp.drawableRect.top,
+            left: rect.left + windowProp.drawableRect.left,
+            top: rect.top + windowProp.drawableRect.top,
             width: size.width - windowProp.drawableRect.left - windowProp.drawableRect.left,
             height: size.height - windowProp.drawableRect.top - windowProp.drawableRect.top,
           };
@@ -93,9 +97,14 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
       }
 
       try {
-        data.on("windowRectChange", (option) => {
+        const rectChangeCallback = (option: window.RectChangeOptions) => {
           this.nativeContext.OnWindowRectChange(param.window_id, option.rect, option.reason.valueOf());
-        });
+        };
+        if (IsGlobalPositionDisabled()) {
+          data.on('windowRectChange', rectChangeCallback);
+        } else {
+          data.on('rectChangeInGlobalDisplay', rectChangeCallback);
+        }
       } catch (exception) {
         LogUtil.error(TAG,'Failed to enable the listener for window rect changes. Cause: ' + JSON.stringify(exception));
       }
@@ -114,15 +123,6 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
         });
       } catch (exception) {
         LogUtil.error(TAG, 'Failed to register callback. Cause: ' + JSON.stringify(exception));
-      }
-
-      try {
-        data.on('displayIdChange', (displayId) => {
-          this.nativeContext.OnWindowDisplayIdChange(param.window_id, displayId);
-        });
-      } catch (exception) {
-        LogUtil.info(TAG, `register displayIdChange listener fail, xcomponentId:${this.xcomponentId},
-                      exception: ${JSON.stringify(exception)}`);
       }
 
       try {
@@ -188,7 +188,7 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
     });
   }
 
-    @LogMethod
+  @LogMethod
   hideWindow(id: number) {
     let windowClass = this.systemFloatingWindowManager.getWindow(id);
     let promise = windowClass?.minimize();
@@ -202,38 +202,52 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
   @LogMethod
   setBounds(id: number,
             bounds: WindowBound,
-            onCompleted: (ret: boolean) => void) {
+            callback: (bounds: WindowBound | undefined) => void) {
     let windowClass = this.systemFloatingWindowManager.getWindow(id);
     if (!windowClass) {
-      onCompleted(false);
+      callback(undefined);
       LogUtil.error(TAG, 'Failed to obtain the main window.');
       return;
     }
 
-    const windowProp = windowClass?.getWindowProperties();
-    let xComBorder: number = windowProp?.drawableRect.left || 0;
-    let xComTop: number = windowProp?.drawableRect.top || 0;
+    const windowProp = windowClass.getWindowProperties();
+    let xComBorder: number = windowProp.drawableRect.left || 0;
+    let xComTop: number = windowProp.drawableRect.top || 0;
     bounds.left -= xComBorder;
     bounds.top -= xComTop;
     bounds.width = bounds.width + xComBorder + xComBorder;
     bounds.height = bounds.height + xComBorder + xComTop;
 
     try {
-      windowClass.moveWindowTo(bounds.left, bounds.top)
-        .then(() => {
-          windowClass?.resize(bounds.width, bounds.height)
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass.moveWindowToAsync(bounds.left, bounds.top) :
+        windowClass.moveWindowToGlobalDisplay(bounds.left, bounds.top);
+      promise.then(() => {
+          if (!windowClass) {
+            callback(undefined);
+            LogUtil.error(TAG, 'resize the window failed, window_id:' + id);
+            return;
+          }
+          windowClass.resizeAsync(bounds.width, bounds.height)
             .then(() => {
-              onCompleted(true);
-            }).catch((err: BusinessError) => {
-            onCompleted(false);
-            LogUtil.error(TAG, 'Failed to change the window size. Cause:' + JSON.stringify(err));
-          });
-        }).catch((err: BusinessError) => {
-        onCompleted(false);
-        LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err));
-      });
+              if (!windowClass) {
+                callback(undefined);
+                LogUtil.error(TAG, 'windowBoundsChange callback failed, window_id:' + id);
+                return;
+              }
+              this.windowBoundsChange(windowClass, callback);
+            })
+            .catch((err: BusinessError) => {
+              callback(undefined);
+              LogUtil.error(TAG, 'Failed to change the window size. Cause:' + JSON.stringify(err));
+            });
+        })
+        .catch((err: BusinessError) => {
+          callback(undefined);
+          LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err));
+        });
     } catch (exception) {
-      onCompleted(false);
+      callback(undefined);
       LogUtil.error(TAG, 'move the window exception. Cause:' + JSON.stringify(exception));
     }
   }
@@ -251,6 +265,48 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
         return false;
       });
     return true;
+  }
+
+  @LogMethod
+  setBackgroundColor(id: number, argbColor: number) {
+    let windowClass = this.systemFloatingWindowManager.getWindow(id);
+    let data = WindowStyle.getStyleData(id);
+    if (data !== undefined) {
+      data.backgroundColor = `${WindowStyle.decimalColorToHex(argbColor)}`;
+      WindowStyle.getUpdateStyleFunc(id)?.(data);
+      windowClass?.setWindowBackgroundColor(`#${WindowStyle.decimalColorToHex(argbColor)}`);
+      WindowStyle.updateStyleData(id, data);
+    }
+  }
+
+  @LogMethod
+  setOpacity(id: number, opacity: number) {
+    let windowClass = this.systemFloatingWindowManager.getWindow(id);
+    let data = WindowStyle.getStyleData(id);
+    if (data !== undefined) {
+      data.opacity = opacity;
+      WindowStyle.getUpdateStyleFunc(id)?.(data);
+      let lastColor = data.backgroundColor;
+      windowClass?.setWindowBackgroundColor(`#${WindowStyle.decimalOpacityToHex(opacity)}${lastColor.slice(2)}`);
+      WindowStyle.updateStyleData(id, data);
+    }
+  }
+
+  @LogMethod
+  setContentProtection(id: number, enable: boolean) {
+    let windowClass = this.systemFloatingWindowManager.getWindow(id);
+    try {
+      windowClass?.setWindowPrivacyMode(enable, (err: BusinessError) => {
+        const errCode: number = err.code;
+        if (errCode) {
+          LogUtil.error(TAG, `Failed to set the folating window to privacy mode. Cause code: ${err.code}, message: ${err.message}`);
+          return;
+        }
+        LogUtil.info(TAG, 'Succeeded in setting the folating window to privacy mode.');
+      });
+    } catch (exception) {
+      LogUtil.error(TAG, `Failed to set the folating window to privacy mode. Cause code: ${exception.code}, message: ${exception.message}`);
+    }
   }
 
   @LogMethod
@@ -308,7 +364,7 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   setWindowShadow(id: number, hasShadow: boolean) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
+    let windowClass = this.systemFloatingWindowManager.getWindow(id);
     if (windowClass === undefined) {
       LogUtil.error(TAG, `setWindowShadow fail, window is not exist! windowId: ${id}, hasShadow: ${hasShadow}`);
       return;
@@ -340,12 +396,23 @@ export class SystemFloatingWindowAdapter extends BaseWindowAdapter {
   private cacheWindow(parentId: string, windowId: string, windowClass: window.Window) {
     let mainWindowId = this.abilityManager.getProxy(parentId)?.getWindowId();
     if (mainWindowId) {
-      super.initialize(windowId, windowClass);
-      this.abilityManager.addProxy(this);
       this.systemFloatingWindowManager.addSystemFloatingWindow(mainWindowId, {
         "id": windowId,
         "window": windowClass
       });
     }
+  }
+
+  private windowBoundsChange(windowClass: window.Window,
+    callback: (bounds: WindowBound | undefined) => void) {
+    const prop = windowClass.getWindowProperties();
+    const rect = getValidWindowRect(prop);
+    let windowBound: WindowBound = {
+      left: rect.left + prop.drawableRect.left,
+      top: rect.top + prop.drawableRect.top,
+      width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+      height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
+    };
+    callback(windowBound);
   }
 };

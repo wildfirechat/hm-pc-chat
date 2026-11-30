@@ -14,8 +14,20 @@ import CheckEmptyUtils from '../utils/CheckEmptyUtils';
 import { WebProxy } from '../interface/WebProxy';
 import { common } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { ContinueAbility } from './ContinueAbility';
 
 const TAG: string = 'WebBaseAbility';
+const SHARE_ACTION: string = 'ohos.want.action.sendData';
+
+interface NormalizedSharedRecord {
+  utd?: Object | string | number | boolean;
+  content?: Object | string | number | boolean;
+  uri?: Object | string | number | boolean;
+  title?: Object | string | number | boolean;
+  description?: Object | string | number | boolean;
+}
 
 export class WebBaseAbility extends UIAbility implements WebProxy {
   protected xcomponentId: string = '';
@@ -28,14 +40,16 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
   protected useDarkMode: boolean = false;
   protected appId: string = '';
   protected deviceModeChangeEvent: ChangeEventType | undefined = undefined;
+  private continueAbility: ContinueAbility | undefined = undefined;
 
   // Electron
-  protected cmdArgs: string[] = [];
+  protected cmdArgs: Array<string> = [];
   protected minimizable: boolean = !this.hideTitleBar;
   protected maximizable: boolean = !this.hideTitleBar;
   protected closable: boolean = !this.hideTitleBar;
   protected alwaysOntop: boolean = false;
   protected resizable: boolean = true;
+  protected focusable: boolean = true;
   protected isModal: boolean = false;
   protected isPanel: boolean = false;
 
@@ -59,21 +73,22 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
       if (want.parameters['closable'] !== undefined) {
         this.closable = want.parameters['closable'] as boolean;
       }
+      if (want.parameters['focusable'] !== undefined) {
+        this.focusable = want.parameters['focusable'] as boolean;
+      }
       if (want.parameters['isPanel'] !== undefined) {
         this.isPanel = want.parameters['isPanel'] as boolean;
       }
-      if (want.parameters["cmdArgs"] !== undefined) {
-        (want.parameters["cmdArgs"] as string[]).forEach((arg: string) => {
-          this.cmdArgs.push(arg);
-        });
-        LogUtil.info(TAG, 'cmdArgs = ' + JSON.stringify(this.cmdArgs));
-      }
+      this.cmdArgs = CmdArgsHelper.getCmdArgs(want.parameters['cmdArgs']);
       if (want.parameters["appId"] !== undefined) {
         this.appId = want.parameters['appId'] as string;
       }
       if (want.parameters["webappWindow"] !== undefined && want.parameters["webappWindow"] !== '') {
         this.appId = "--app-id=" + want.parameters['webappWindow'] as string;
       }
+
+      let args = want.parameters['cmdArgs'];
+      this.cmdArgs = CmdArgsHelper.getCmdArgs(args);
     }
 
     if (want["uri"]) {
@@ -91,19 +106,44 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
     }
   }
 
+  private getContinueAbility(): ContinueAbility {
+    if (this.continueAbility === undefined) {
+      this.continueAbility = new ContinueAbility(this.context, this.nativeContext);
+    }
+    return this.continueAbility;
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam) {
     this.initParameters(want);
+    this.handleSharedData(want);
 
     if (CheckEmptyUtils.isEmpty(this.xcomponentId)) {
       LogUtil.info(TAG, 'onCreate, Allocate xcomponent id');
       let widgetId = this.nativeContext.ExecuteCommand(CommandType.kGetWidget, {}).widget_Id;
       this.xcomponentId = ConfigData.WINDOW_PREFIX + widgetId;
     }
+
+    this.handleContinueRestore(want, launchParam);
+  }
+
+  onContinue(wantParam: Record<string, Object>): AbilityConstant.OnContinueResult {
+    return this.getContinueAbility().onContinue(wantParam);
+  }
+
+  protected handleContinueRestore(want: Want, launchParam: AbilityConstant.LaunchParam) {
+    this.getContinueAbility().handleContinueRestore(want, launchParam);
   }
 
   onWindowStageCreate(windowStage: window.WindowStage) {
     this.windowStage = windowStage;
     this.originWindowId = windowStage?.getMainWindowSync().getWindowProperties().id;
+    // Ensure the distributed permission is granted ahead of any future
+    // continuation (file) restore.
+    this.getContinueAbility().requestDistributedPermissionIfNeeded();
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    this.handleSharedData(want);
   }
 
   // implements WebProxy interface
@@ -159,6 +199,21 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
     });
   }
 
+  createSubWindowWithOptions(name: string, options: window.SubWindowOptions): Promise<window.Window> {
+    return new Promise<window.Window>((resolve, reject) => {
+      if (!this.windowStage) {
+        reject('Failed to get windowStage');
+        return;
+      }
+      this.windowStage.createSubWindowWithOptions(name, options)
+        .then((data: window.Window) => {
+          resolve(data);
+        }).catch((error: BusinessError) => {
+        reject(error);
+      })
+    });
+  }
+
   isUIAbility(): boolean {
     return true;
   }
@@ -206,5 +261,41 @@ export class WebBaseAbility extends UIAbility implements WebProxy {
     }).catch((err: BusinessError) => {
       LogUtil.error(TAG, `Failed to set the status bar to be invisible. Code is ${err.code}, message is ${err.message}`);
     });
+  }
+
+  private handleSharedData(want: Want): void {
+    if (!want || want.action !== SHARE_ACTION) {
+      return;
+    }
+    systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+      let records = data.getRecords();
+      let sharedRecords: NormalizedSharedRecord[] = [];
+      for (let i = 0; i < records.length; i++) {
+        sharedRecords.push(this.normalizeSharedRecord(records[i]));
+      }
+      this.nativeContext.OnSharedDataReceived(JSON.stringify(sharedRecords));
+    }).catch((err: BusinessError) => {
+      LogUtil.error(TAG, 'Failed to get shared data: ' + JSON.stringify(err));
+    });
+  }
+
+  private normalizeSharedRecord(record: systemShare.SharedRecord): NormalizedSharedRecord {
+    let result: NormalizedSharedRecord = {};
+    if (record.utd !== undefined && record.utd !== null) {
+      result.utd = record.utd;
+    }
+    if (record.content !== undefined && record.content !== null) {
+      result.content = record.content;
+    }
+    if (record.uri !== undefined && record.uri !== null) {
+      result.uri = record.uri;
+    }
+    if (record.title !== undefined && record.title !== null) {
+      result.title = record.title;
+    }
+    if (record.description !== undefined && record.description !== null) {
+      result.description = record.description;
+    }
+    return result;
   }
 };

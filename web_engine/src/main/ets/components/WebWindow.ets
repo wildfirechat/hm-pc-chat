@@ -21,6 +21,8 @@ import { typeNode as TypedNode, NodeController, FrameNode } from '@ohos.arkui.no
 
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter'
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'WindowXComponentController';
 
@@ -77,7 +79,8 @@ class WindowNodeController extends NodeController {
       .renderFit(RenderFit.TOP_LEFT)
       .onLoad(() => {
         this.setDefaultBounds();
-        let vec_args = CommandLineAdapter.getInstance().getArgs();
+        let vec_args = CmdArgsHelper.buildArgs(this.config.uri, this.config.cmdArgs);
+        CmdArgsHelper.preProcessArgs(vec_args);
         this.config.nativeContext.runBrowser(vec_args);
         if (this.config.uri)
           this.config.nativeContext.ExecuteCommand(CommandType.kNewWindow, { url: this.config.uri, is_sync: true });
@@ -91,11 +94,12 @@ class WindowNodeController extends NodeController {
       return;
     let prop = this.config.window?.getWindowProperties();
     if (prop) {
+      const rect = getValidWindowRect(prop);
       let windowRect: WindowBound = {
-        left: prop.windowRect.left,
-        top: prop.windowRect.top,
-        width: prop.windowRect.width,
-        height: prop.windowRect.height
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
       }
 
       let statusBarHeight = 0;

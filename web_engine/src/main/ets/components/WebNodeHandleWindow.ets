@@ -35,11 +35,12 @@ import { ConfigData, ContextType } from '../common/Constants';
 import { NodeHandleManager } from '../common/NodeHandleManager';
 import Inject from '../common/InjectModule';
 import { ContextAdapter } from '../adapter/ContextAdapter';
-import { CommandLineAdapter } from '../common/CommandLineAdapter';
 import { MessageBox } from '../components/MessageBox';
 import { IMessageBoxParams } from '../adapter/DialogAdapter';
 import { AbilityManager } from '../common/AbilityManager';
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
+import { getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 @Component
 export struct WebNodeHandleWindow {
@@ -98,9 +99,8 @@ export struct WebNodeHandleWindow {
       dialogController: this.dialogController
     });
     this.setDefaultBounds();
-    CommandLineAdapter.getInstance().appendArgs(this.cmdArgs);
-    CommandLineAdapter.getInstance().appendSwitch(this.kBundleInstallDir, getContext().resourceDir);
-    let vec_args = CommandLineAdapter.getInstance().getArgs();
+    let vec_args = CmdArgsHelper.buildArgs(this.startUri, this.cmdArgs, this.appId);
+    CmdArgsHelper.preProcessArgs(vec_args);
     this.nativeContext.runBrowser(vec_args);
   }
  
@@ -119,11 +119,12 @@ export struct WebNodeHandleWindow {
  
     let prop = this.window?.getWindowProperties();
     if (prop) {
+      const rect = getValidWindowRect(prop);
       let windowRect: WindowBound = {
-        left: prop.windowRect.left,
-        top: prop.windowRect.top,
-        width: prop.windowRect.width,
-        height: prop.windowRect.height
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
       }
 
       if (this.deviceInfoAdapter?.isNormalWindowMode() && this.window) {

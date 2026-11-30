@@ -15,6 +15,7 @@ import { deviceInfo } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
 import LogUtil from '../utils/LogUtil';
 import LogMethod from '../common/LogDecorator';
+import { distributedDeviceManager } from '@kit.DistributedServiceKit';
 
 const TAG: string = 'ElectronApp';
 
@@ -63,7 +64,8 @@ export class ElectronAppAdapter extends BaseAdapter {
 
   @LogMethod
   getSystemLocale(): string {
-    return I18n.System.getSystemLocale();
+    // I18n.System.getSystemLocale() 自 API 20 起 deprecated, 改用 getSystemLocaleInstance()。
+    return I18n.System.getSystemLocaleInstance().toString();
   }
 
   @LogMethod
@@ -159,5 +161,20 @@ export class ElectronAppAdapter extends BaseAdapter {
   getPackagePublicInfo(): string {
     LogUtil.info(TAG, `getPackagePublicInfo success: ${this.appProvisionType}.`);
     return this.appProvisionType;
+  }
+
+  @LogMethod
+  getHostName(): string {
+    try {
+      let context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+      let dmInstance = distributedDeviceManager.createDeviceManager(context.abilityInfo.bundleName);
+      let deviceName: string = dmInstance.getLocalDeviceName();
+      LogUtil.info(TAG, 'local device name: ' + JSON.stringify(deviceName));
+      return deviceName;
+    } catch (err) {
+      let e: BusinessError = err as BusinessError;
+      LogUtil.error(TAG, 'getLocalDeviceName errCode:' + e.code + ',errMessage:' + e.message);
+      return '';
+    }
   }
 };

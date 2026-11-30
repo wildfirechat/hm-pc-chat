@@ -15,6 +15,7 @@ export interface WebProxy {
   getWindowId: () => string;
   setWindowTitle: (title:string) => void;
   createSubWindow: (name: string) => Promise<window.Window>;
+  createSubWindowWithOptions: (name: string, options: window.SubWindowOptions) => Promise<window.Window>;
   getOriginWindowId: () => number;
   isUIAbility: () => boolean;
   updateAvoidAreaStatus: (isFullScreen: boolean) => void;
@@ -50,6 +51,12 @@ export class FakeWebProxy implements WebProxy {
   setWindowTitle(title:string) {}
 
   createSubWindow(name: string): Promise<window.Window> {
+    return new Promise<window.Window>((resolve, reject) => {
+      reject('fake window.')
+    });
+  }
+
+  createSubWindowWithOptions(name: string, options: window.SubWindowOptions): Promise<window.Window> {
     return new Promise<window.Window>((resolve, reject) => {
       reject('fake window.')
     });

@@ -15,15 +15,19 @@ import Want from '@ohos.app.ability.Want';
 
 import { AbilityManager } from '../common/AbilityManager';
 import { BaseAdapter } from '../common/BaseAdapter';
+import { ConfigData } from '../common/Constants';
 import { ContextAdapter } from './ContextAdapter';
 import { IStyleData, IUpdateStyle, WindowStyle } from '../common/WindowStyle';
 import LaunchHelper from '../utils/LaunchHelper';
 import LogMethod from '../common/LogDecorator';
 import LogUtil from '../utils/LogUtil';
-import { NewWindowParam, PointCoordinate, WindowType, WindowBound, WindowPreferences, ILoginInfo, ILogin, kAbilityMap } from "../interface/CommonInterface"
+import { NewWindowParam, PointCoordinate, WindowType, WindowBound, WindowPreferences, ILoginInfo, ILogin, kAbilityMap, NotificationAdapterImage } from "../interface/CommonInterface"
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
 import { NativeThemeAdapter } from './NativeThemeAdapter';
 import { NodeHandleManager } from '../common/NodeHandleManager';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
+import Inject from '../common/InjectModule';
+import { StatusBarManagerAdapter } from './StatusBarManager';
 
 const TAG: string = 'AppWindow';
 
@@ -40,7 +44,7 @@ export class AppWindowAdapter extends BaseAdapter {
   private deviceInfoAdapter: DeviceInfoAdapter;
   private themeAdapter: NativeThemeAdapter;
   private nodeHandleManager: NodeHandleManager;
-
+  private hiddenByElectron: Set<number> = new Set<number>();
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
     @inject(ContextAdapter) ctxAdapter: ContextAdapter,
@@ -68,6 +72,27 @@ export class AppWindowAdapter extends BaseAdapter {
     return this.abilityManager.getProxy(id)?.getWindow();
   }
 
+  isHiddenWindow(id: number): boolean {
+    return this.hiddenByElectron.has(id);
+  }
+
+  private applyShadow(windowClass: window.Window, id: number, hasShadow: boolean, refresh: boolean) {
+    if (deviceInfo.sdkApiVersion < 20) {
+      LogUtil.warn(TAG, `[shadow] setWindowShadowEnabled requires API 20, current API is ${deviceInfo.sdkApiVersion}.`);
+      return;
+    }
+    try {
+      windowClass.setWindowShadowEnabled(hasShadow)
+        .then(() => LogUtil.info(TAG, refresh
+          ? `[shadow] Shadow refreshed (re-applied ${hasShadow}), id: ${id}.`
+          : `[shadow] Succeeded in setting the window shadow: ${hasShadow}, id: ${id}.`))
+        .catch((err: BusinessError) =>
+          LogUtil.error(TAG, `[shadow] Failed to ${refresh ? 'refresh' : 'set'} the window shadow, id: ${id}. Cause: ${JSON.stringify(err)}`));
+    } catch (err) {
+      LogUtil.warn(TAG, `[shadow] setWindowShadowEnabled unavailable, id: ${id}. Cause: ${JSON.stringify(err)}`);
+    }
+  }
+
   private backgroundColor(useDarkMode: boolean): string {
     if (useDarkMode || this.themeAdapter.isDarkMode()) {
       return NativeThemeAdapter.DARK_BACKGROUND_COLOR;
@@ -93,6 +118,7 @@ export class AppWindowAdapter extends BaseAdapter {
         'closable': param.closable,
         'alwaysOntop': param.always_on_top,
         'resizable': param.resizable,
+        'focusable': param.focusable,
         'isModal': param.is_modal,
         'isPanel': param.is_panel,
         'webappWindow': param.app_id
@@ -111,17 +137,29 @@ export class AppWindowAdapter extends BaseAdapter {
         height: param.bounds.height + leftBorder + topBorder,
         width: param.bounds.width + leftBorder + leftBorder,
       }
-    }).then((data) => {
+    }).then(async (data) => {
       imagePixelMap = data;
+      const statusBar = Inject.getOrCreate(StatusBarManagerAdapter);
+      let hasStatusBarItem = statusBar.hasStatusBarItem();
+      if (!param.show && !hasStatusBarItem) {
+        const context = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+        if (context) {
+          const windowId = Number(param.window_id.replace('browser', ''));
+          hasStatusBarItem = await statusBar.ensureForHiddenWindow(context, (): void => { this.showWindow(windowId); });
+        }
+      }
       let options: StartOptions = {
-        processMode: contextConstant.ProcessMode.ATTACH_TO_STATUS_BAR_ITEM,
-        startupVisibility: param.show ? contextConstant.StartupVisibility.STARTUP_SHOW : contextConstant.StartupVisibility.STARTUP_HIDE,
         windowLeft: param.bounds.left - leftBorder,
         windowTop: param.bounds.top - topBorder,
         windowWidth: param.bounds.width + leftBorder + leftBorder,
         windowHeight: param.bounds.height + leftBorder + topBorder,
         startWindowIcon: imagePixelMap,
         startWindowBackgroundColor: this.backgroundColor(param.use_dark_mode)
+      }
+      // The process mode requires an existing status bar item; both options must be set together.
+      if (hasStatusBarItem) {
+        options.processMode = contextConstant.ProcessMode.ATTACH_TO_STATUS_BAR_ITEM;
+        options.startupVisibility = param.show ? contextConstant.StartupVisibility.STARTUP_SHOW : contextConstant.StartupVisibility.STARTUP_HIDE;
       }
       if (param.is_panel) {
         options.windowMode = AbilityConstant.WindowMode.WINDOW_MODE_FULLSCREEN;
@@ -135,6 +173,7 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   closeWindow(id: number) {
+    this.hiddenByElectron.delete(id);
     let context = this.abilityManager.getProxy(id)?.getWindowContext() as common.UIAbilityContext;
     context?.terminateSelf()
       .catch((err: BusinessError) => {
@@ -221,25 +260,55 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   showWindow(id: number) {
-    LogUtil.info(TAG, `[ohoswindow] in AppWindowAdapter showWindow, id is ${id}`);
-    let context = this.abilityManager.getProxy(id)?.getWindowContext() as common.UIAbilityContext;
-    context?.showAbility().then(() => {
-      LogUtil.info(TAG, `showAbility success`);
+    const proxy = this.abilityManager.getProxy(id);
+    const context = proxy?.getWindowContext() as common.UIAbilityContext;
+    if (!context) {
+      LogUtil.error(TAG, `no window to show, id: ${id}`);
+      return;
+    }
+    const wasHidden = this.hiddenByElectron.delete(id);
+    context.showAbility().then(() => {
+      LogUtil.info(TAG, `showAbility success, id: ${id}`);
     }).catch((err: BusinessError) => {
-      LogUtil.error(TAG, '[ohoswindow] Failed to showAbility. Cause:' + JSON.stringify(err));
+      if (!wasHidden) return;
+      LogUtil.warn(TAG, `showAbility failed, restoring window, id: ${id}: ${JSON.stringify(err)}`);
+      const windowClass = proxy?.getWindow();
+      windowClass?.recover().catch((recoverErr: BusinessError) => {
+        LogUtil.warn(TAG, `recover failed, id: ${id}: ${JSON.stringify(recoverErr)}`);
+      }).finally(() => {
+        windowClass?.showWindow().catch((showErr: BusinessError) => {
+          LogUtil.error(TAG, `showWindow failed, id: ${id}: ${JSON.stringify(showErr)}`);
+        });
+      });
     });
   }
 
   @LogMethod
-  hideWindow(id: number) {
-    let context = this.abilityManager.getProxy(id)?.getWindowContext() as common.UIAbilityContext;
-    context?.hideAbility().then(() => {
-      LogUtil.info(TAG, `hideAbility success`);
+  async hideWindow(id: number): Promise<void> {
+    const proxy = this.abilityManager.getProxy(id);
+    const context = proxy?.getWindowContext() as common.UIAbilityContext;
+    if (!context) return;
+    const statusBar = Inject.getOrCreate(StatusBarManagerAdapter);
+    if (!await statusBar.ensureForHiddenWindow(context, (): void => { this.showWindow(id); })) {
+      LogUtil.error(TAG, `no status bar item for hidden window, id: ${id}`);
+      this.hiddenByElectron.add(id);
+      proxy?.getWindow()?.minimize().catch((err: BusinessError) => {
+        this.hiddenByElectron.delete(id);
+        LogUtil.error(TAG, `minimize failed, id: ${id}: ${JSON.stringify(err)}`);
+      });
+      return;
+    }
+    this.hiddenByElectron.add(id);
+    context.hideAbility().then(() => {
+      LogUtil.info(TAG, `hideAbility success, id: ${id}`);
     }).catch((err: BusinessError) => {
-      LogUtil.error(TAG, `hideAbility fail, err: ${JSON.stringify(err)}`);
+      LogUtil.warn(TAG, `hideAbility failed, minimizing window, id: ${id}: ${JSON.stringify(err)}`);
+      proxy?.getWindow()?.minimize().catch((minimizeErr: BusinessError) => {
+        this.hiddenByElectron.delete(id);
+        LogUtil.error(TAG, `minimize failed, id: ${id}: ${JSON.stringify(minimizeErr)}`);
+      });
     });
   }
-
   @LogMethod
   activateWindow(id: number) {
     LogUtil.info(TAG, `[ohoswindow] in AppWindowAdapter activateWindow, id is ${id}`);
@@ -307,14 +376,23 @@ export class AppWindowAdapter extends BaseAdapter {
   @LogMethod
   setBounds(id: number,
             hasFrame: boolean,
-            bounds: WindowBound) {
+            bounds: WindowBound,
+            callback: (bounds: WindowBound | undefined) => void) {
     let windowClass = this.getWindow(id);
     if (!windowClass) {
+      callback(undefined);
       LogUtil.error(TAG, 'Failed to obtain the main window.');
       return;
     }
 
-    const windowProp = windowClass?.getWindowProperties();
+    if (windowClass.getWindowStatus() === window.WindowStatusType.MAXIMIZE ||
+      windowClass.getWindowStatus() === window.WindowStatusType.FULL_SCREEN) {
+      callback(undefined);
+      LogUtil.error(TAG, 'main window is MAXIMIZE or FULL_SCREEN.');
+      return;
+    }
+
+    const windowProp = windowClass.getWindowProperties();
 
     // xComponent bounds need to add a border
     let leftBorder: number = hasFrame ? windowProp?.drawableRect.left || 0 : 0;
@@ -323,28 +401,42 @@ export class AppWindowAdapter extends BaseAdapter {
     bounds.top -= topBorder;
     bounds.width = bounds.width + leftBorder + leftBorder;
     bounds.height = bounds.height + topBorder + leftBorder;
-     try {
-      if (windowClass.getWindowStatus() !== window.WindowStatusType.MAXIMIZE &&
-        windowClass.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
-        windowClass.moveWindowToAsync(bounds.left, bounds.top)
-          .then(() => {
-            if (windowClass?.getWindowStatus() !== window.WindowStatusType.MAXIMIZE &&
-              windowClass?.getWindowStatus() !== window.WindowStatusType.FULL_SCREEN) {
-              windowClass?.resizeAsync(bounds.width, bounds.height)
-                .catch((err: BusinessError) => {
-                  LogUtil.error(TAG,
-                    'Failed to change the window size. Cause:' + JSON.stringify(err) + ' window status:' +
-                    windowClass?.getWindowStatus());
-                });
-            }
-          }).catch((err: BusinessError) => {
+
+    try {
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass.moveWindowToAsync(bounds.left, bounds.top) :
+        windowClass.moveWindowToGlobalDisplay(bounds.left, bounds.top);
+      promise.then(() => {
+          if (!windowClass) {
+            callback(undefined);
+            LogUtil.error(TAG, 'resize the window failed, window_id:' + id);
+            return;
+          }
+          windowClass.resizeAsync(bounds.width, bounds.height)
+            .then(() => {
+              if (!windowClass) {
+                callback(undefined);
+                LogUtil.error(TAG, 'windowBoundsChange callback failed, window_id:' + id);
+                return;
+              }
+              this.windowBoundsChange(windowClass, callback);
+            })
+            .catch((err: BusinessError) => {
+              callback(undefined);
+              LogUtil.error(TAG,
+                'Failed to change the window size. Cause:' + JSON.stringify(err) + ' window status:' +
+                  windowClass?.getWindowStatus());
+            });
+        })
+        .catch((err: BusinessError) => {
+          callback(undefined);
           LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err) + ' window status:' +
-          windowClass?.getWindowStatus());
+            windowClass?.getWindowStatus());
         });
-      }
-     } catch (exception) {
-       LogUtil.error(TAG, 'move the window exception. Cause:' + JSON.stringify(exception));
-     }
+    } catch (exception) {
+      callback(undefined);
+      LogUtil.error(TAG, 'move the window exception. Cause:' + JSON.stringify(exception));
+    }
   }
 
   @LogMethod
@@ -386,7 +478,7 @@ export class AppWindowAdapter extends BaseAdapter {
         maxHeight: maxHeight === 0 ? maxHeight : maxHeight + xComTop + xComBorder,
       };
 
-      windowClass.setWindowLimits(windowLimits)
+      windowClass.setWindowLimits(windowLimits, true)
         .catch((err: BusinessError) => {
           LogUtil.error(TAG, 'Failed to change the window limits. Cause: ' + JSON.stringify(err));
         });
@@ -486,9 +578,6 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   setUseNativeFrame(id: number, useNativeFrame: boolean) {
-    if(true){
-      return
-    }
     let windowClass = this.getWindow(id);
     try {
       windowClass?.setWindowDecorVisible(useNativeFrame);
@@ -564,6 +653,20 @@ export class AppWindowAdapter extends BaseAdapter {
       });
     } catch (exception) {
       LogUtil.error(TAG, `Failed to set the window resizable. Cause code: ${exception.code}, message: ${exception.message}`);
+    }
+  }
+
+  @LogMethod
+  setFocusable(id: number, focusable: boolean) {
+    let windowClass = this.getWindow(id);
+    try {
+      windowClass?.setWindowFocusable(focusable).then(() => {
+        LogUtil.info(TAG, `Succeeded in setting the window focusable: ${focusable}.`);
+      }).catch((err: BusinessError) => {
+        LogUtil.error(TAG, `Failed to set the window focusable. Cause ${JSON.stringify(err)}`);
+      });
+    } catch (exception) {
+      LogUtil.error(TAG, `Failed to set the window focusable. Cause code: ${exception.code}, message: ${exception.message}`);
     }
   }
 
@@ -681,6 +784,7 @@ export class AppWindowAdapter extends BaseAdapter {
       id: number,
       show: boolean,
       bounds: WindowBound,
+      modal: boolean,
       callback: (loginInfo: ILoginInfo) => void) {
     const loginFailInfo: ILoginInfo = {
       status: false,
@@ -691,83 +795,155 @@ export class AppWindowAdapter extends BaseAdapter {
       anonymousPhone: ''
     };
 
-    if (!show && this.loginWindow) {
-      this.loginWindow.destroyWindow((err: BusinessError) => {
-        let errCode: number = err.code;
-        if (errCode) {
-          LogUtil.error(TAG, 'Failed to destroy the window. Cause: ' + JSON.stringify(err));
-          return;
-        }
-        LogUtil.info(TAG, 'Succeeded in destroying the window.');
-
-        this.loginWindow = null;
-      });
+    if (!show) {
+      if (this.loginWindow) {
+        this.loginWindow.destroyWindow((err: BusinessError) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, 'Failed to destroy the window. Cause: ' + JSON.stringify(err));
+          }
+          this.loginWindow = null;
+        });
+      }
       return;
     };
 
     if (this.loginWindow) {
-      callback(loginFailInfo);
-      return;
+      try {
+        if (this.loginWindow.isWindowShowing()) {
+          callback(loginFailInfo);
+          return;
+        }
+      } catch (e) {
+      }
+      this.loginWindow = null;
     }
 
-    let activeContext = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
-    if (!activeContext) {
-      LogUtil.error(TAG, 'Failed to get active context');
-      return;
-    }
-    let config: window.Configuration = {
-      name: 'login',
-      windowType: window.WindowType.TYPE_DIALOG,
-      ctx: activeContext
-    };
-    window.createWindow(config, (err: BusinessError, data) => {
-      if (err.code) {
-        LogUtil.error(TAG, 'Failed to create window. Cause: ' + JSON.stringify(err));
+    if (modal) {
+      let activeContext = this.ctxAdapter.getActiveContext() as common.UIAbilityContext;
+      if (!activeContext) {
+        LogUtil.error(TAG, 'Failed to get active context');
         return;
       }
-      let windowClass: window.Window = data;
-      if (!this.loginWindow) {
-        this.loginWindow = windowClass;
-      }
-      windowClass.moveWindowTo(bounds.left, bounds.top, (err: BusinessError) => {
-        let errCode: number = err.code;
-        if (errCode) {
-          LogUtil.error(TAG, `Failed to move the window. Cause:${JSON.stringify(err)}`);
-          return;
-        }
-        LogUtil.info(TAG, `succeeded in moving the window.`);
-      });
-      windowClass.resize(bounds.width, bounds.height, (err: BusinessError) => {
-        let errCode: number = err.code;
-        if (errCode) {
-          LogUtil.error(TAG, `Failed to change the window size. Cause:${JSON.stringify(err)}`);
-          return;
-        }
-        LogUtil.info(TAG, `succeeded in changing the window size.`);
-      });
-      windowClass.showWindow((err: BusinessError) => {
-        const errCode: number = err.code;
-        if (errCode) {
-          LogUtil.error(TAG, `Failed to show the window. Cause: ${JSON.stringify(err)}`);
-          return;
-        }
-        LogUtil.info(TAG, 'Succeeded in showing the window.');
-      });
-      const para: Record<string, ILogin> = {
-        'login': {
-          'loginCallbackFunc': callback
-        }
+      let config: window.Configuration = {
+        name: 'login',
+        windowType: window.WindowType.TYPE_DIALOG,
+        ctx: activeContext
       };
-      let storage: LocalStorage = new LocalStorage(para);
-      windowClass.loadContent("pages/Login", storage, (err, data) => {
-        let errCode: number = err.code;
-        if (errCode) {
-          LogUtil.error(TAG, 'Failed to load the content. Cause:' + JSON.stringify(err));
+      window.createWindow(config, (err: BusinessError, data) => {
+        if (err.code) {
+          LogUtil.error(TAG, 'Failed to create window. Cause: ' + JSON.stringify(err));
           return;
         }
-        windowClass.setWindowBackgroundColor('#00000000'); // argb
+        let windowClass: window.Window = data;
+        if (!this.loginWindow) {
+          this.loginWindow = windowClass;
+        }
+        windowClass.moveWindowTo(bounds.left, bounds.top, (err: BusinessError) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, `Failed to move the window. Cause:${JSON.stringify(err)}`);
+            return;
+          }
+          LogUtil.info(TAG, `succeeded in moving the window.`);
+        });
+        windowClass.resize(bounds.width, bounds.height, (err: BusinessError) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, `Failed to change the window size. Cause:${JSON.stringify(err)}`);
+            return;
+          }
+          LogUtil.info(TAG, `succeeded in changing the window size.`);
+        });
+        windowClass.showWindow((err: BusinessError) => {
+          const errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, `Failed to show the window. Cause: ${JSON.stringify(err)}`);
+            return;
+          }
+          LogUtil.info(TAG, 'Succeeded in showing the window.');
+        });
+        const para: Record<string, ILogin> = {
+          'login': {
+            'loginCallbackFunc': callback
+          }
+        };
+        let storage: LocalStorage = new LocalStorage(para);
+        windowClass.loadContent("pages/Login", storage, (err, data) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, 'Failed to load the content. Cause:' + JSON.stringify(err));
+            return;
+          }
+          windowClass.setWindowBackgroundColor('#00000000'); // argb
+        });
       });
-    });
+    } else {
+      let proxy = this.abilityManager.getProxy(id);
+      if (!proxy) {
+        LogUtil.error(TAG, 'Failed to get proxy for id=' + id);
+        return;
+      }
+      let subWindowOptions: window.SubWindowOptions = {
+        title: 'login',
+        decorEnabled: true
+      };
+      proxy.createSubWindowWithOptions('login', subWindowOptions).then((data: window.Window) => {
+        let windowClass: window.Window = data;
+        if (!this.loginWindow) {
+          this.loginWindow = windowClass;
+        }
+        windowClass.setSubWindowModal(false);
+        try {
+          windowClass.setWindowTitleButtonVisible(true, true, true);
+        } catch (e) {
+        }
+        windowClass.moveWindowTo(bounds.left, bounds.top, (err: BusinessError) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, `Failed to move the window. Cause:${JSON.stringify(err)}`);
+            return;
+          }
+        });
+        windowClass.resize(bounds.width, bounds.height, (err: BusinessError) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, `Failed to change the window size. Cause:${JSON.stringify(err)}`);
+            return;
+          }
+        });
+        const para: Record<string, ILogin> = {
+          'login': {
+            'loginCallbackFunc': callback
+          }
+        };
+        let storage: LocalStorage = new LocalStorage(para);
+        windowClass.loadContent("pages/Login", storage, (err, data) => {
+          let errCode: number = err.code;
+          if (errCode) {
+            LogUtil.error(TAG, 'Failed to load the content. Cause:' + JSON.stringify(err));
+            return;
+          }
+          windowClass.showWindow((err: BusinessError) => {
+            const errCode: number = err.code;
+            if (errCode) {
+              LogUtil.error(TAG, `Failed to show the window. Cause: ${JSON.stringify(err)}`);
+              return;
+            }
+          });
+        });
+      }).catch((err: BusinessError) => {
+        LogUtil.error(TAG, 'Failed to create sub-window. Cause: ' + JSON.stringify(err));
+      });
+    }
+  }
+
+  @LogMethod
+  destroyLoginWindow() {
+    if (this.loginWindow) {
+      this.loginWindow.destroyWindow();
+      this.loginWindow = null;
+    }
   }
 
   @LogMethod
@@ -829,17 +1005,58 @@ export class AppWindowAdapter extends BaseAdapter {
 
   @LogMethod
   setWindowShadow(id: number, hasShadow: boolean) {
-    let window = this.getWindow(id);
-    if (window === undefined) {
-      LogUtil.error(TAG, `setWindowShadow fail, window is not exist! windowId: ${id}, hasShadow: ${hasShadow}`);
+    let windowClass = this.getWindow(id);
+    if (!windowClass) {
+      LogUtil.info(TAG, `[shadow] Window is not ready; shadow state queued by native, id: ${id}.`);
       return;
     }
-    if (deviceInfo.sdkApiVersion >= 20) {
-      window.setWindowShadowEnabled(hasShadow).catch((err: BusinessError) => {
-        LogUtil.error(TAG, `setWindowShadow fail, error info: ${JSON.stringify(err)}`);
+    this.applyShadow(windowClass, id, hasShadow, false);
+  }
+
+  @LogMethod
+  SetWindowIcon(id: number, icon: NotificationAdapterImage) {
+    if (deviceInfo.sdkApiVersion >= 22) {
+      let context = this.abilityManager.getProxy(id)?.getWindowContext() as common.UIAbilityContext;
+      if (context === undefined) {
+        LogUtil.error(TAG, `getWindowContext() failed, windowId: ${id}`);
+        return;
+      }
+      let opts: image.InitializationOptions = {
+        editable: false,
+        pixelFormat: image.PixelMapFormat.BGRA_8888,
+        size: {
+          height: icon.height,
+          width: icon.width
+        }
+      };
+      image.createPixelMap(icon.buff, opts).then((data) => {
+        context.setMissionWindowIcon(data).catch((err: BusinessError) => {
+          LogUtil.error(TAG, `setMissionWindowIcon failed, err: ${JSON.stringify(err)}`);
+        });
+      }).catch((err: BusinessError) => {
+        LogUtil.error(TAG, `createPixelMap failed, err: ${JSON.stringify(err)}`);
       });
     } else {
-      LogUtil.error(TAG, 'setWindowShadow fail, sdkApiVersion is less than 20');
+      LogUtil.error(TAG, 'SetWindowIcon fail, sdkApiVersion is less than 22');
     }
+  }
+
+  private windowBoundsChange(windowClass: window.Window,
+    callback: (bounds: WindowBound | undefined) => void) {
+    const prop = windowClass.getWindowProperties();
+    const rect = getValidWindowRect(prop);
+    let statusBarHeight = 0;
+    if (this.deviceInfoAdapter.isNormalWindowMode()) {
+      statusBarHeight = windowClass.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height;
+      prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
+      prop.drawableRect.top = 0;
+    }
+    let windowBound: WindowBound = {
+      left: rect.left + prop.drawableRect.left,
+      top: rect.top + prop.drawableRect.top + statusBarHeight,
+      width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+      height: rect.height - prop.drawableRect.left - prop.drawableRect.top - statusBarHeight,
+    };
+    callback(windowBound);
   }
 };

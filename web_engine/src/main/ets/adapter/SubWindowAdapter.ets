@@ -15,7 +15,9 @@ import LogMethod from '../common/LogDecorator';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { SystemFloatingWindowManager } from '../common/SystemFloatingWindowManager';
+import { PopupWindowManager } from '../common/PopupWindowManager';
 import { ContextAdapter } from './ContextAdapter';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'SubWindow';
 const FEEDBACK_X: number = 2;
@@ -26,6 +28,7 @@ export class SubWindowAdapter extends BaseAdapter {
   private abilityManager: AbilityManager;
   private ctxAdapter: ContextAdapter;
   private systemFloatingWindowManager: SystemFloatingWindowManager;
+  private popupWindowManager: PopupWindowManager;
   private subWindowList: (ISubWindowInfo)[] = [];
   private reusableSubWindow: Map<string, (ISubWindowInfo)[]> =
     new Map<string, (ISubWindowInfo)[]>();
@@ -35,11 +38,13 @@ export class SubWindowAdapter extends BaseAdapter {
     @inject(AbilityManager) abilityManager: AbilityManager,
     @inject(ContextAdapter) ctxAdapter: ContextAdapter,
     @inject(SystemFloatingWindowManager) systemFloatingWindowManager: SystemFloatingWindowManager,
+    @inject(PopupWindowManager) popupWindowManager: PopupWindowManager,
   ) {
     super();
     this.abilityManager = abilityManager;
     this.ctxAdapter = ctxAdapter;
     this.systemFloatingWindowManager = systemFloatingWindowManager;
+    this.popupWindowManager = popupWindowManager;
   }
 
   @LogMethod
@@ -107,6 +112,10 @@ export class SubWindowAdapter extends BaseAdapter {
       let mainWindowId = this.systemFloatingWindowManager.getMainWindowId(parentId);
       mainWindow = this.abilityManager.getProxy((mainWindowId as string))?.getWindow();
     }
+    if (!mainWindow) {
+      let mainWindowId = this.popupWindowManager.getMainWindowId(parentId);
+      mainWindow = this.abilityManager.getProxy((mainWindowId as string))?.getWindow();
+    }
     return mainWindow;
   }
 
@@ -148,26 +157,32 @@ export class SubWindowAdapter extends BaseAdapter {
       if (!reusableWindow) {
         continue;
       }
-      const rect = reusableWindow.subWindow.getWindowProperties().windowRect;
-      const maxDistance:number = 2;
-      if (Math.abs(rect.width - width) <= maxDistance &&
-        Math.abs(rect.height - height) <= maxDistance) {
-        reusableSubWindowList.splice(i, 1);
-        let found = false;
-        for (let j = 0; j < this.globalCache.length; j++) {
-          if (this.globalCache[j].parentId === reusableWindow.parentId &&
-              this.globalCache[j].id === reusableWindow.id) {
-            found = true;
-            this.globalCache.splice(j, 1);
-            break;
+      try {
+        const rect = getValidWindowRect(reusableWindow.subWindow.getWindowProperties());
+        const maxDistance:number = 2;
+        if (Math.abs(rect.width - width) <= maxDistance &&
+          Math.abs(rect.height - height) <= maxDistance) {
+          reusableSubWindowList.splice(i, 1);
+          let found = false;
+          for (let j = 0; j < this.globalCache.length; j++) {
+            if (this.globalCache[j].parentId === reusableWindow.parentId &&
+                this.globalCache[j].id === reusableWindow.id) {
+              found = true;
+              this.globalCache.splice(j, 1);
+              break;
+            }
           }
+          if (!found) {
+            LogUtil.error(TAG, '[ohoswindow] Global cache is inconsistent with cache of ' + reusableWindow.parentId);
+          }
+          LogUtil.info(TAG, `[ohoswindow] reusableWindow ${reusableWindow.id} size ${reusableSubWindowList.length}`);
+          this.subWindowList.push(reusableWindow);
+          return reusableWindow;
         }
-        if (!found) {
-          LogUtil.error(TAG, '[ohoswindow][CPM20251218017238] Global cache is inconsistent with cache of ' + reusableWindow.parentId);
-        }
-        LogUtil.error(TAG, `[ohoswindow][CPM20251218017238] reusableWindow ${reusableWindow.id} size ${reusableSubWindowList.length}`);
-        this.subWindowList.push(reusableWindow);
-        return reusableWindow;
+      } catch (exception) {
+        reusableSubWindowList.splice(i, 1);
+        i--;
+        LogUtil.warn(TAG, `[ohoswindow] Failed to find reuseable subwindow, exception ${JSON.stringify(exception)}`);
       }
     }
     return undefined;
@@ -181,6 +196,10 @@ export class SubWindowAdapter extends BaseAdapter {
     let proxy = this.abilityManager.getProxy(parentId);
     if (!proxy) {
       let mainWindowId = this.systemFloatingWindowManager.getMainWindowId(parentId);
+      proxy = this.abilityManager.getProxy((mainWindowId as string));
+    }
+    if (!proxy) {
+      let mainWindowId = this.popupWindowManager.getMainWindowId(parentId);
       proxy = this.abilityManager.getProxy((mainWindowId as string));
     }
     if (!proxy) {
@@ -212,9 +231,10 @@ export class SubWindowAdapter extends BaseAdapter {
 
       windowClass.on('windowSizeChange', (size) => {
         const prop = data.getWindowProperties();
+        const rect = getValidWindowRect(prop);
         let windowBound: WindowBound = {
-          left: prop.windowRect.left,
-          top: prop.windowRect.top,
+          left: rect.left,
+          top: rect.top,
           width: prop.windowRect.width,
           height: prop.windowRect.height,
         };
@@ -258,7 +278,7 @@ export class SubWindowAdapter extends BaseAdapter {
   }
 
   private moveSubWindow(windowClass: window.Window, x: number, y: number, parentId: string) {
-    if (deviceInfo.sdkApiVersion >= 15) {
+    if (deviceInfo.sdkApiVersion >= 15 && IsGlobalPositionDisabled()) {
       let displayId : number | undefined;
       let mainWindow = this.getParentWindow(parentId);
       if (mainWindow) {
@@ -279,6 +299,19 @@ export class SubWindowAdapter extends BaseAdapter {
       } catch (exception) {
         LogUtil.error(TAG, `Failed to move the window. Cause code: ${exception.code},
           message: ${exception.message}, display id: ${displayId}`);
+      }
+    } else if (deviceInfo.sdkApiVersion >= 20 && !IsGlobalPositionDisabled()) {
+      try {
+        let promise = windowClass.moveWindowToGlobalDisplay(x, y);
+        promise.then(() => {
+          LogUtil.info(TAG, `Succeeded in moving the window`);
+        }).catch((err: BusinessError) => {
+          LogUtil.error(TAG, `Failed to move the window. Cause code: ${err.code},
+            message: ${err.message}`);
+        });
+      } catch (exception) {
+        LogUtil.error(TAG, `Failed to move the window. Cause code: ${exception.code},
+          message: ${exception.message}`);
       }
     } else {
       windowClass.moveWindowTo(x, y, (err) => {
@@ -389,7 +422,10 @@ export class SubWindowAdapter extends BaseAdapter {
           return;
         }
       });
-      windowClass?.moveWindowTo(r.left, r.top, (err) => {
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass?.moveWindowTo(r.left, r.top) :
+        windowClass?.moveWindowToGlobalDisplay(r.left, r.top);
+      promise.catch((err: BusinessError) => {
         if (err.code) {
           LogUtil.error(TAG, 'Failed to move the subwindow. Cause:' + JSON.stringify(err));
           return;

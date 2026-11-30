@@ -5,7 +5,7 @@
 import JsBindingUtils from '../utils/JsBindingUtils';
 import Inject from '../common/InjectModule';
 import lazy { AppWindowAdapter } from '../adapter/AppWindowAdapter';
-import type { NewWindowParam, PointCoordinate, WindowBound, ILoginInfo } from '../interface/CommonInterface';
+import type { NewWindowParam, PointCoordinate, WindowBound, ILoginInfo, NotificationAdapterImage } from '../interface/CommonInterface';
 import { window } from '@kit.ArkUI';
 import { NodeContent } from '@kit.ArkUI';
 
@@ -47,8 +47,9 @@ function restore(id: number) {
 
 function setBounds(id: number,
                    hasFrame: boolean,
-                   bounds: WindowBound) {
-  implAppWindowAdapter().setBounds(id, hasFrame, bounds);
+                   bounds: WindowBound,
+                   callback: (bounds: WindowBound | undefined) => void) {
+  implAppWindowAdapter().setBounds(id, hasFrame, bounds, callback);
 }
 
 function setEnabled(enable: boolean, id: number): boolean {
@@ -131,6 +132,10 @@ function setResizable(id: number, resizable: boolean) {
   implAppWindowAdapter().setResizable(id, resizable);
 }
 
+function setFocusable(id: number, focusable: boolean) {
+  implAppWindowAdapter().setFocusable(id, focusable);
+}
+
 function startWindowMoving(id: number) {
   implAppWindowAdapter().startWindowMoving(id);
 }
@@ -165,8 +170,9 @@ function showHuaweiQuickLogin(
     id: number,
     show: boolean,
     bounds: WindowBound,
+    modal: boolean,
     callback: (loginInfo: ILoginInfo) => void) {
-  implAppWindowAdapter().showHuaweiQuickLogin(id, show, bounds, callback);
+  implAppWindowAdapter().showHuaweiQuickLogin(id, show, bounds, modal, callback);
 }
 
 function getWindowId(id: number): number {
@@ -188,6 +194,10 @@ function unbind(id: string, callback: (nodeContent: NodeContent | undefined) => 
 
 function setWindowShadow(id: number, hasShadow: boolean) {
   implAppWindowAdapter().setWindowShadow(id, hasShadow);
+}
+
+function SetWindowIcon(id: number, icon: NotificationAdapterImage) {
+  implAppWindowAdapter().SetWindowIcon(id, icon);
 }
 
 export class AppWindowAdapterBind {
@@ -220,6 +230,7 @@ export class AppWindowAdapterBind {
     JsBindingUtils.bindFunction("AppWindow.SetContentProtection", setContentProtection);
     JsBindingUtils.bindFunction("AppWindow.SetMovable", setMovable);
     JsBindingUtils.bindFunction("AppWindow.SetResizable", setResizable);
+    JsBindingUtils.bindFunction("AppWindow.SetFocusable", setFocusable);
     JsBindingUtils.bindFunction("AppWindow.StartWindowMoving", startWindowMoving);
     JsBindingUtils.bindFunction("AppWindow.GetWindowsByCoordinate", getWindowsByCoordinate);
     JsBindingUtils.bindFunction("AppWindow.SetWindowModal", setWindowModal);
@@ -233,5 +244,6 @@ export class AppWindowAdapterBind {
     JsBindingUtils.bindFunction("AppWindow.Bind", bind);
     JsBindingUtils.bindFunction("AppWindow.UnBind", unbind);
     JsBindingUtils.bindFunction("AppWindow.SetWindowShadow", setWindowShadow);
+    JsBindingUtils.bindFunction("AppWindow.SetWindowIcon", SetWindowIcon);
   }
 }

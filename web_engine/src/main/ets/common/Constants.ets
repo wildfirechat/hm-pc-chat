@@ -31,13 +31,22 @@ export enum WebStatus {
   kDestroy,
 }
 
+// Values must stay in sync with CommandType in
+// ohos/adapter/browser/browser_adapter.h.
 export enum CommandType {
-  kNewWindow,
-  kNewWebContent,
-  kNewWidget,
-  kGetWidget,
-  kGetLastActiveWidget,
-  kOpenURL,
-  kAppQuit,
-  kAppExit,
+  kNewWindow = 0,
+  kNewWebContent = 1,
+  kNewWidget = 2,
+  kGetWidget = 3,
+  kGetLastActiveWidget = 4,
+  kOpenURL = 5,
+  kAppQuit = 6,
+  kAppExit = 7,
+  kSecondInstance = 8,
+  // Cross-device continuation (handoff). Must stay in sync with the native
+  // CommandType enum in ohos/adapter/browser/browser_adapter.h.
+  kSaveContinue = 9,
+  kRestoreContinueData = 10,
+  kRestoreContinueFile = 11,
+  kTrayQuitRequest = 12,
 };

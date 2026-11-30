@@ -8,29 +8,34 @@ import { Size, window } from '@kit.ArkUI';
 import { deviceInfo } from '@kit.BasicServicesKit';
 
 import { AbilityManager } from '../common/AbilityManager';
-import { BaseWindowAdapter } from '../common/BaseWindowAdapter';
+import { BaseAdapter } from '../common/BaseAdapter';
 import { ContextAdapter } from './ContextAdapter';
 import { inject, injectable } from 'inversify';
 import LogMethod from '../common/LogDecorator';
 import LogUtil from '../utils/LogUtil';
 import { NewWindowParam, WindowType, WindowBound } from "../interface/CommonInterface"
 import { WindowStyle, IStyleData, IUpdateStyle } from '../common/WindowStyle';
+import lazy { PopupWindowManager } from '../common/PopupWindowManager';
+import { IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 
 const TAG: string = 'PopupWindow';
 
 @injectable()
-export class PopupWindowAdapter extends BaseWindowAdapter {
+export class PopupWindowAdapter extends BaseAdapter {
   private abilityManager: AbilityManager;
+  private popupWindowManager: PopupWindowManager;
   private bundleName: string = 'com.huawei.ohos_electron';
   private bundleFlags = bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION |
                         bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_METADATA;
 
   constructor(
     @inject(AbilityManager) abilityManager: AbilityManager,
-    @inject(ContextAdapter) ctxAdapter: ContextAdapter
+    @inject(ContextAdapter) ctxAdapter: ContextAdapter,
+    @inject(PopupWindowManager) popupWindowManager: PopupWindowManager,
   ) {
-    super(ctxAdapter);
+    super();
     this.abilityManager = abilityManager;
+    this.popupWindowManager = popupWindowManager;
 
     try {
       let data = bundleManager.getBundleInfoForSelfSync(this.bundleFlags);
@@ -49,11 +54,24 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
         this.adjustWindow(data, param, WindowType.SUB_WINDOW);
 
         try {
+          const rectChangeCallback = (option: window.RectChangeOptions) => {
+            this.nativeContext.OnWindowRectChange(param.window_id, option.rect, option.reason.valueOf());
+          };
+          if (IsGlobalPositionDisabled()) {
+            data.on('windowRectChange', rectChangeCallback);
+          } else {
+            data.on('rectChangeInGlobalDisplay', rectChangeCallback);
+          }
+        } catch (exception) {
+          LogUtil.error(TAG,'Failed to enable the listener for window rect changes. Cause: ' + JSON.stringify(exception));
+        }
+
+        try {
           data.on('displayIdChange', (displayId) => {
             this.nativeContext.OnWindowDisplayIdChange(param.window_id, displayId);
           });
         } catch (exception) {
-          LogUtil.info(TAG, `register displayIdChange listener fail, xcomponentId:${this.xcomponentId},
+          LogUtil.info(TAG, `register displayIdChange listener fail, xcomponentId:${param.window_id},
                       exception: ${JSON.stringify(exception)}`);
         }
         
@@ -64,10 +82,9 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   private adjustWindow(windowClass: window.Window, param: NewWindowParam, windowType: WindowType) {
-    super.initialize(param.window_id, windowClass);
-    this.abilityManager?.addProxy(this);
+    this.cacheWindow(param.parent_id, param.window_id, windowClass);
     windowClass.setSubWindowModal(param.is_modal);
-    windowClass.moveWindowTo(param.bounds.left, param.bounds.top, (err: BusinessError) => {
+    windowClass.moveWindowToAsync(param.bounds.left, param.bounds.top, {displayId: param.display_id}).catch((err: BusinessError) => {
       let errCode: number = err.code;
       if (errCode) {
         LogUtil.error(TAG, `${windowType} failed to move the window. Cause:${JSON.stringify(err)}`);
@@ -120,20 +137,28 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   closeWindow(id: number) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
-    windowClass?.destroyWindow((err: BusinessError) => {
-      let errCode: number = err.code;
-      if (errCode) {
-        LogUtil.error(TAG, 'Failed to destroy the window. Cause: ' + JSON.stringify(err));
+    let mainWindowId = this.popupWindowManager.getMainWindowId(id);
+    if (mainWindowId) {
+      let windowClass = this.popupWindowManager.getWindow(id);
+      if (windowClass === undefined) {
+        LogUtil.error(TAG, `Failed to find the window. windowId: ${id}`);
         return;
       }
-      LogUtil.info(TAG, 'Succeeded in destroying the window.');
-    });
+      windowClass.destroyWindow((err: BusinessError) => {
+        if (err.code) {
+          LogUtil.error(TAG, 'Failed to destroy the window. Cause: ' + JSON.stringify(err));
+          return;
+        }
+        LogUtil.info(TAG, 'Succeeded in destroying the window.');
+      });
+      this.popupWindowManager.removePopupWindow(mainWindowId, id);
+    }
+
   }
 
   @LogMethod
   showWindow(id: number) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
+    let windowClass = this.popupWindowManager.getWindow(id);
     let promise = windowClass?.showWindow();
     promise?.then(() => {
         LogUtil.info(TAG, 'Succeeded in showing the window.');
@@ -144,7 +169,7 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   hideWindow(id: number) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
+    let windowClass = this.popupWindowManager.getWindow(id);
     let promise = windowClass?.minimize();
     promise?.then(() => {
         LogUtil.info(TAG, 'Succeeded in hiding the window.');
@@ -160,23 +185,45 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   setBounds(id: number,
-            bounds: WindowBound) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
+            bounds: WindowBound,
+            callback: (bounds: WindowBound | undefined) => void) {
+    let windowClass = this.popupWindowManager.getWindow(id);
     if (!windowClass) {
+      callback(undefined);
       LogUtil.error(TAG, 'Failed to obtain the popup window.');
       return;
     }
 
     try {
-      windowClass.moveWindowToAsync(bounds.left, bounds.top)
+      const promise = IsGlobalPositionDisabled() ?
+        windowClass.moveWindowToAsync(bounds.left, bounds.top) :
+        windowClass.moveWindowToGlobalDisplay(bounds.left, bounds.top);
+      promise.then(() => {
+          if (!windowClass) {
+            callback(undefined);
+            LogUtil.error(TAG, 'resize the window failed, window_id:' + id);
+            return;
+          }
+          windowClass.resizeAsync(bounds.width, bounds.height)
+            .then(() => {
+              if (!windowClass) {
+                callback(undefined);
+                LogUtil.error(TAG, 'windowBoundsChange callback failed, window_id:' + id);
+                return;
+              }
+              this.windowBoundsChange(windowClass, callback);
+            })
+            .catch((err: BusinessError) => {
+              callback(undefined);
+              LogUtil.error(TAG, 'Failed to change the window size. Cause:' + JSON.stringify(err));
+            });
+        })
         .catch((err: BusinessError) => {
-        LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err));
-        });
-      windowClass?.resizeAsync(bounds.width, bounds.height)
-        .catch((err: BusinessError) => {
-          LogUtil.error(TAG, 'Failed to change the window size. Cause:' + JSON.stringify(err));
+          callback(undefined);
+          LogUtil.error(TAG, 'Failed to move the window. Cause:' + JSON.stringify(err));
         });
     } catch (exception) {
+      callback(undefined);
       LogUtil.error(TAG, 'move the window exception. Cause:' + JSON.stringify(exception));
     }
   }
@@ -187,10 +234,10 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
                   maxWidth: number,
                   maxHeight: number,
                   id: number) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
-    const mainWindowProp = windowClass?.getWindowProperties();
-    let xComBorder: number = mainWindowProp?.drawableRect.left || 0;
-    let xComTop: number = mainWindowProp?.drawableRect.top || 0;
+    let windowClass = this.popupWindowManager.getWindow(id);
+    const windowProp = windowClass?.getWindowProperties();
+    let xComBorder: number = windowProp?.drawableRect.left || 0;
+    let xComTop: number = windowProp?.drawableRect.top || 0;
 
     try {
       let windowLimits: window.WindowLimits = {
@@ -211,7 +258,7 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
 
   @LogMethod
   setWindowShadow(id: number, hasShadow: boolean) {
-    let windowClass = this.abilityManager.getProxy(id)?.getWindow();
+    let windowClass = this.popupWindowManager.getWindow(id);
     if (windowClass === undefined) {
       LogUtil.error(TAG, `setWindowShadow fail, window is not exist! windowId: ${id}, hasShadow: ${hasShadow}`);
       return;
@@ -222,5 +269,111 @@ export class PopupWindowAdapter extends BaseWindowAdapter {
     } else {
       LogUtil.error(TAG, 'setWindowShadow fail, sdkApiVersion is less than 17');
     }
+  }
+
+  @LogMethod
+  setEnabled(enable: boolean, id: number): boolean {
+    let windowClass = this.popupWindowManager.getWindow(id);
+    if (!windowClass) {
+      LogUtil.error(TAG, 'Failed to obtain the sub window.');
+      return false;
+    }
+    windowClass.setWindowTouchable(enable)
+      .catch((err: BusinessError) => {
+        LogUtil.error(TAG, 'Failed to set the window to be touchable. Cause:' + JSON.stringify(err));
+        return false;
+      });
+    return true;
+  }
+
+  @LogMethod
+  setBackgroundColor(id: number, argbColor: number) {
+    let windowClass = this.popupWindowManager.getWindow(id);
+    let data = WindowStyle.getStyleData(id);
+    if (data !== undefined) {
+      data.backgroundColor = `${WindowStyle.decimalColorToHex(argbColor)}`;
+      WindowStyle.getUpdateStyleFunc(id)?.(data);
+      windowClass?.setWindowBackgroundColor(`#${WindowStyle.decimalColorToHex(argbColor)}`);
+      WindowStyle.updateStyleData(id, data);
+    }
+  }
+
+  @LogMethod
+  setOpacity(id: number, opacity: number) {
+    let windowClass = this.popupWindowManager.getWindow(id);
+    let data = WindowStyle.getStyleData(id);
+    if (data !== undefined) {
+      data.opacity = opacity;
+      WindowStyle.getUpdateStyleFunc(id)?.(data);
+      let lastColor = data.backgroundColor;
+      windowClass?.setWindowBackgroundColor(`#${WindowStyle.decimalOpacityToHex(opacity)}${lastColor.slice(2)}`);
+      WindowStyle.updateStyleData(id, data);
+    }
+  }
+
+  @LogMethod
+  setContentProtection(id: number, enable: boolean) {
+    let windowClass = this.popupWindowManager.getWindow(id);
+    try {
+      windowClass?.setWindowPrivacyMode(enable, (err: BusinessError) => {
+        const errCode: number = err.code;
+        if (errCode) {
+          LogUtil.error(TAG, `Failed to set the sub window to privacy mode. Cause code: ${err.code}, message: ${err.message}`);
+          return;
+        }
+        LogUtil.info(TAG, 'Succeeded in setting the sub window to privacy mode.');
+      });
+    } catch (exception) {
+      LogUtil.error(TAG, `Failed to set the sub window to privacy mode. Cause code: ${exception.code}, message: ${exception.message}`);
+    }
+  }
+
+  @LogMethod
+  startWindowMoving(id: number) {
+    let window = this.popupWindowManager.getWindow(id);
+    window?.startMoving().then(() => {
+    }).catch((err: BusinessError) => {
+      LogUtil.error(TAG, `startWindowMoving fail, error info: ${JSON.stringify(err)}`);
+    });
+  }
+
+  @LogMethod
+  getOriginWindowId(windowId?: number): number {
+    if (!windowId) {
+      return -1;
+    }
+    try {
+      let window = this.popupWindowManager.getWindow(windowId);
+      if (window) {
+        return window.getWindowProperties().id;
+      }
+    } catch (err) {
+      let message = (err as BusinessError).message;
+      LogUtil.error(TAG, `getOriginWindowId failed, windowId:${windowId}, message:: ${message}`);
+    }
+    return -1;
+  }
+
+  private cacheWindow(parentId: string, windowId: string, windowClass: window.Window) {
+    let mainWindowId = this.abilityManager.getProxy(parentId)?.getWindowId();
+    if (mainWindowId) {
+      this.popupWindowManager.addPopupWindow(mainWindowId, {
+        "id": windowId,
+        "window": windowClass
+      });
+    }
+  }
+
+  private windowBoundsChange(windowClass: window.Window,
+    callback: (bounds: WindowBound | undefined) => void) {
+    const prop = windowClass.getWindowProperties();
+    const rect = getValidWindowRect(prop);
+    let windowBound: WindowBound = {
+      left: rect.left + prop.drawableRect.left,
+      top: rect.top + prop.drawableRect.top,
+      width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+      height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
+    };
+    callback(windowBound);
   }
 };

@@ -10,6 +10,7 @@ import { BaseAdapter } from './BaseAdapter';
 import { ContextAdapter } from '../adapter/ContextAdapter';
 import { ChangeEventType, WindowPreferences } from '../interface/CommonInterface';
 import { WebProxy } from '../interface/WebProxy';
+import LogUtil from '../utils/LogUtil';
 
 export class BaseWindowAdapter extends BaseAdapter implements WebProxy {
   protected ctxAdapter: ContextAdapter;
@@ -40,7 +41,12 @@ export class BaseWindowAdapter extends BaseAdapter implements WebProxy {
   }
 
   getWindowContext(): common.Context | undefined {
-    return this.ctxAdapter.getActiveContext();
+    try {
+      return this.windowClass?.getUIContext().getHostContext();
+    } catch (error) {
+      LogUtil.warn('BaseWindowAdapter', 'Failed to get window context')
+      return undefined;
+    }
   }
 
   getWindowId(): string {
@@ -60,6 +66,12 @@ export class BaseWindowAdapter extends BaseAdapter implements WebProxy {
   setDeviceModeChangeEvent(deviceModeChangeEvent: ChangeEventType | undefined) {}
 
   createSubWindow(name: string): Promise<window.Window> {
+    return new Promise<window.Window>((resolve, reject) => {
+      reject('no reached.')
+    });
+  }
+
+  createSubWindowWithOptions(name: string, options: window.SubWindowOptions): Promise<window.Window> {
     return new Promise<window.Window>((resolve, reject) => {
       reject('no reached.')
     });

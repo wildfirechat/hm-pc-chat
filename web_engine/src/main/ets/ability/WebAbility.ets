@@ -10,14 +10,16 @@ import window from '@ohos.window';
 import Want from '@ohos.app.ability.Want';
 import { AbilityManager } from '../common/AbilityManager';
 import { AppLifecycleAdapter } from '../adapter/AppLifecycleAdapter';
+import { AppWindowAdapter } from '../adapter/AppWindowAdapter';
 import { BrowserCloseResponse, CaptionButtonRect, WindowBound, WindowLimits, IWebAppInfo } from '../interface/CommonInterface';
 import { BusinessError, deviceInfo, settings } from '@kit.BasicServicesKit';
+import { CmdArgsHelper } from '../utils/CmdArgsHelper';
 import { ContextAdapter } from '../adapter/ContextAdapter';
 import { CommandType, ConfigData, WebStatus } from '../common/Constants';
 import { Configuration } from '@ohos.app.ability.Configuration';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { DeviceInfoAdapter } from '../adapter/DeviceInfoAdapter';
-import { DisplayAdapter } from  '../adapter/DisplayAdapter';
+import { DisplayAdapter, IsGlobalPositionDisabled, getValidWindowRect } from  '../adapter/DisplayAdapter';
 import { NativeThemeAdapter } from '../adapter/NativeThemeAdapter';
 import { PermissionManagerAdapter } from '../adapter/PermissionManagerAdapter';
 import { WindowStyle, IStyleData, IUpdateStyle } from '../common/WindowStyle';
@@ -27,6 +29,12 @@ import { image } from '@kit.ImageKit';
 import { kvManager, KVStoreInterface } from '../utils/KVStore';
 
 const TAG: string = 'WebAbility';
+
+interface SecondInstancePayload {
+  argv: string[];
+  workingDirectory: string;
+  additionalData?: Object;
+}
 
 export class WebAbility extends WebBaseAbility {
   private static WINDOW_CLOSE: number = 1000;
@@ -104,6 +112,20 @@ export class WebAbility extends WebBaseAbility {
     }
   }
 
+  // A warm continuation keeps the existing Electron surface and LocalStorage.
+  // Loading the ArkUI host again destroys the XComponent without recreating
+  // the running BrowserWindow, leaving a blank, non-interactive window.
+  onWindowStageRestore(windowStage: window.WindowStage): void {
+    const windowId = windowStage.getMainWindowSync().getWindowProperties().id;
+    if (this.windowStage !== undefined && this.originWindowId === windowId) {
+      this.windowStage = windowStage;
+      LogUtil.info(TAG, '[ohoswindow] continuation reuses existing window stage');
+      return;
+    }
+    LogUtil.info(TAG, '[ohoswindow] continuation initializes new window stage');
+    this.onWindowStageCreate(windowStage);
+  }
+
   onWindowStageCreate(windowStage: window.WindowStage) {
     LogUtil.info(TAG, '[ohoswindow] in WebAbility onWindowStageCreate.');
     super.onWindowStageCreate(windowStage);
@@ -120,20 +142,17 @@ export class WebAbility extends WebBaseAbility {
         LogUtil.error(TAG, 'Failed to obtain the main window: ' + JSON.stringify(err));
         return;
       }
-      
-      try {
-        data.on('windowStatusChange', (status) => {
-          this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
 
-          if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
-            return;
-          }
-          LogUtil.info(TAG, 'Send device mode change event, xcomponentId: ' +
-          this.xcomponentId + ', deviceModeChangeEvent: ' +
-          this.deviceModeChangeEvent + ', status: ' + status);
-          this.nativeContext.OnDeviceModeChange(this.xcomponentId, this.deviceModeChangeEvent, status);
-          this.setDeviceModeChangeEvent(undefined);
-        })
+      try {
+        if (deviceInfo.sdkApiVersion >= 20) {
+          data.on('windowStatusDidChange', (status) => {
+            this.notifyWindowStatusChange(status)
+          })
+        } else {
+          data.on('windowStatusChange', (status) => {
+            this.notifyWindowStatusChange(status)
+          })
+        }
       } catch (exception) {
         LogUtil.error(TAG,'Failed to listener for window status changes: ' + JSON.stringify(exception));
       }
@@ -141,9 +160,10 @@ export class WebAbility extends WebBaseAbility {
       try {
         data.on('windowSizeChange', (size) => {
           const prop = data.getWindowProperties();
+          const rect = getValidWindowRect(prop);
           let windowBound: WindowBound = {
-            left: prop.windowRect.left + prop.drawableRect.left,
-            top: prop.windowRect.top + prop.drawableRect.top,
+            left: rect.left + prop.drawableRect.left,
+            top: rect.top + prop.drawableRect.top,
             width: size.width - prop.drawableRect.left - prop.drawableRect.left,
             height: size.height - prop.drawableRect.left - prop.drawableRect.top,
           };
@@ -154,7 +174,7 @@ export class WebAbility extends WebBaseAbility {
       }
 
       try {
-        data.on("windowRectChange", (option) => {
+        const rectChangeCallback = (option: window.RectChangeOptions) => {
           const prop = data.getWindowProperties();
           const rect = option.rect;
           let statusBarHeight = 0;
@@ -175,7 +195,21 @@ export class WebAbility extends WebBaseAbility {
           this.nativeContext.OnWindowRectChange(this.xcomponentId,
             windowBound,
             option.reason.valueOf());
+        };
+        data.on('windowRectChange', (option: window.RectChangeOptions) => {
+          if (!IsGlobalPositionDisabled()) {
+            return;
+          }
+          rectChangeCallback(option);
         });
+        if (deviceInfo.sdkApiVersion >= 20) {
+          data.on('rectChangeInGlobalDisplay', (option: window.RectChangeOptions) => {
+            if (IsGlobalPositionDisabled()) {
+              return;
+            }
+            rectChangeCallback(option);
+          });
+        }
       } catch (exception) {
         LogUtil.error(TAG,'Failed to listener for window rect changes: ' + JSON.stringify(exception));
       }
@@ -184,11 +218,12 @@ export class WebAbility extends WebBaseAbility {
         data.on('windowEvent', (type) => {
           if (type == window.WindowEventType.WINDOW_SHOWN) {
             const prop = data.getWindowProperties();
+            const rect = getValidWindowRect(prop);
             let windowBound: WindowBound = {
-              left: prop.windowRect.left + prop.drawableRect.left,
-              top: prop.windowRect.top + prop.drawableRect.top,
-              width: prop.windowRect.width - prop.drawableRect.left - prop.drawableRect.left,
-              height: prop.windowRect.height - prop.drawableRect.left - prop.drawableRect.top,
+              left: rect.left + prop.drawableRect.left,
+              top: rect.top + prop.drawableRect.top,
+              width: rect.width - prop.drawableRect.left - prop.drawableRect.left,
+              height: rect.height - prop.drawableRect.left - prop.drawableRect.top,
             };
             this.nativeContext.OnWindowRectChange(this.xcomponentId, windowBound, 0);
           }
@@ -229,6 +264,15 @@ export class WebAbility extends WebBaseAbility {
         if (event === window.WindowStageEventType.ACTIVE) {
           if (!GlobalThisHelper.isWebappWindow(this.xcomponentId)) {
             GlobalThisHelper.pushActiveBrowserId(this.xcomponentId);
+          }
+          const widgetId = Number(this.xcomponentId.substring(ConfigData.WINDOW_PREFIX.length));
+          if (Inject.getOrCreate(AppWindowAdapter).isHiddenWindow(widgetId)) {
+            // SceneBoard may foreground a minimized window without delivering
+            // onNewWant. Restore Electron's hidden Widget before accepting input.
+            LogUtil.info(TAG, '[ohoswindow] restore hidden window on stage activation');
+            this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+              user_data: JSON.stringify({ restoreWindowOnly: true })
+            });
           }
         }
       });
@@ -284,9 +328,13 @@ export class WebAbility extends WebBaseAbility {
       this.minimizable = this.minimizable && !this.hideTitleBar;
       this.closable = this.closable && !this.hideTitleBar;
       window.setResizeByDragEnabled(this.resizable);
+      window.setWindowFocusable(this.focusable).then(() => {
+        LogUtil.info(TAG, `Succeeded in setting initial window focusable: ${this.focusable}.`);
+      }).catch((err: BusinessError) => {
+        LogUtil.error(TAG, `Failed to set initial window focusable. Cause: ${JSON.stringify(err)}`);
+      });
       if (this.deviceInfoAdapter?.isNormalWindowMode() === false) {
-        //window.setWindowTitleButtonVisible(this.maximizable, this.minimizable, this.closable);
-        window.setWindowTitleButtonVisible(true, true, true);
+        window.setWindowTitleButtonVisible(this.maximizable, this.minimizable, this.closable);
         window.setWindowTitleMoveEnabled(!this.hideTitleBar);
         windowStage.setWindowModal(this.isModal);
         if (this.isPanel)
@@ -316,6 +364,16 @@ export class WebAbility extends WebBaseAbility {
 
       if (deviceInfo.sdkApiVersion >= 15) {
         this.nativeContext.RegisterWindowEventFilter(window.getWindowProperties().id);
+      }
+
+      // display brightness observer
+      if (deviceInfo.sdkApiVersion >= 22) {
+        const context: Context = getContext(this);
+        let res: boolean = settings.registerKeyObserver(context,
+          settings.display.SCREEN_BRIGHTNESS_STATUS, settings.domainName.DEVICE_SHARED, () => {
+            let value: string = settings.getValueSync(context, settings.display.SCREEN_BRIGHTNESS_STATUS, '10');
+            this.nativeContext.UpdateDisplayBrightnessCB(value);
+          });
       }
 
       try {
@@ -360,10 +418,21 @@ export class WebAbility extends WebBaseAbility {
     this.abilityManager?.removeProxy(this.xcomponentId);
     GlobalThisHelper.delWindowTypeRec(this.xcomponentId);
     GlobalThisHelper.delActiveBrowserId(this.xcomponentId);
+    // Destroy login window if it exists (e.g. TYPE_DIALOG modal window not tied to windowStage)
+    let appWindowAdapter = Inject.getOrCreate(AppWindowAdapter);
+    appWindowAdapter?.destroyLoginWindow();
   }
 
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     LogUtil.info(TAG, `[ohoswindow] in WebAbility onNewWant, want is ${JSON.stringify(want)}, param is ${JSON.stringify(launchParam)}.`);
+    super.onNewWant(want, launchParam);
+    if (launchParam.launchReason === AbilityConstant.LaunchReason.CONTINUATION) {
+      // The system foregrounds the continuation target. Calling showAbility
+      // here replays this continuation Want and delivers the data twice.
+      // Keep continuation separate from ordinary second-instance/URI launches.
+      this.handleContinueRestore(want, launchParam);
+      return;
+    }
     const params = want?.parameters;
     let uriNotNull = want["uri"] !== undefined && want["uri"] !== '';
     if(want!== undefined && want !== null) {
@@ -379,6 +448,25 @@ export class WebAbility extends WebBaseAbility {
         ', entities: ' + JSON.stringify(want.entities) +
         ', moduleName: ' + JSON.stringify(want.moduleName) +
         ', LaunchParam: ' + JSON.stringify(launchParam));
+    }
+    const openInNewWindow = params?.['openInNewWindow'];
+    const isNewWindowRequest = openInNewWindow === true || openInNewWindow === 'true' ||
+      params?.['ohos.extra.param.key.createNewAppInstance'] === true;
+    const launchReasonMessage = launchParam?.launchReasonMessage ??
+      params?.['ohos.params.launchReasonMessage'];
+    const isPlainDesktopIcon = launchReasonMessage === 'ReasonMessage_DesktopIcon' &&
+      !isNewWindowRequest && !uriNotNull && params?.['cmdArgs'] === undefined &&
+      params?.['additionalData'] === undefined;
+    if (isPlainDesktopIcon) {
+      // SceneBoard is selecting the running app, not launching a second
+      // Electron process. Restore a hidden BrowserWindow without emitting the
+      // app-level second-instance event.
+      LogUtil.info(TAG, '[ohoswindow] restore window for desktop icon relaunch');
+      this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+        user_data: JSON.stringify({ restoreWindowOnly: true })
+      });
+    } else {
+      this.emitSecondInstance(want);
     }
     if (uriNotNull) {
       let uri = want['uri'] as string;
@@ -477,6 +565,57 @@ export class WebAbility extends WebBaseAbility {
     return true;
   }
 
+  // Forward a re-launch (new Want) of the running app to the main process so
+  // that it can be dispatched as the Electron `second-instance` event. The
+  // argv payload mirrors the desktop semantics: cmdArgs plus the launch uri.
+  private emitSecondInstance(want: Want): void {
+    const params = want?.parameters;
+
+    // A new BrowserWindow is represented by another Want on OHOS. It is an
+    // internal window-routing request rather than another app launch, so it
+    // must not be exposed as Electron's app-level `second-instance` event.
+    const isInternalWindow = params?.['instanceKey'] !== undefined ||
+      params?.['xcomponentId'] !== undefined;
+
+    if (isInternalWindow) {
+      LogUtil.info(TAG, '[ohoswindow] skip second-instance for internal window launch');
+      return;
+    }
+
+    // Same parser as the first-launch path (WebBaseAbility.initParameters):
+    // accepts both array and shell-style string forms of cmdArgs. slice() so
+    // pushing the uri below cannot mutate want.parameters['cmdArgs'].
+    const argv: string[] =
+      CmdArgsHelper.getCmdArgs(params?.['cmdArgs']).slice();
+
+    // The deep-link / file-open target arrives in want.uri, not in cmdArgs.
+    // On desktop this URL is part of argv, so fold it in (normalized the same
+    // way as the onNewWant uri branch).
+    const uri = want?.['uri'];
+    if (typeof uri === 'string' && uri !== '') {
+      argv.push(uri.startsWith('file://docs/') ? uri.replace('file://docs/', 'file:///') : uri);
+    }
+
+    if (argv.length === 0) {
+      argv.push('electron');
+    }
+
+    const workingDirectory = params?.['workingDirectory'];
+    const payload: SecondInstancePayload = {
+      argv: argv,
+      workingDirectory: typeof workingDirectory === 'string' ? workingDirectory : ''
+    };
+    const additionalData = params?.['additionalData'];
+    if (additionalData !== undefined) {
+      payload.additionalData = additionalData;
+    }
+
+    LogUtil.info(TAG, '[ohoswindow] emitSecondInstance payload=' + JSON.stringify(payload));
+    this.nativeContext.ExecuteCommand(CommandType.kSecondInstance, {
+      user_data: JSON.stringify(payload)
+    });
+  }
+
   private openNewWindow(open_url: string, is_webapp: boolean) {
     this.nativeContext.ExecuteCommand(CommandType.kNewWindow, { url: open_url, is_webapp: is_webapp });
   }
@@ -523,10 +662,10 @@ export class WebAbility extends WebBaseAbility {
       //to temporarily maintain normal performance until the issue is resolved.
       prop.drawableRect.height = prop.drawableRect.height + prop.drawableRect.top;
       prop.drawableRect.top = 0;
-
+      const rect = getValidWindowRect(prop);
       let windowBound: window.Rect = {
-        left: prop.windowRect.left + prop.drawableRect.left,
-        top: prop.windowRect.top + prop.drawableRect.top + statusBarHeight,
+        left: rect.left + prop.drawableRect.left,
+        top: rect.top + prop.drawableRect.top + statusBarHeight,
         width: prop.drawableRect.width,
         height: prop.drawableRect.height - statusBarHeight,
       };
@@ -556,5 +695,18 @@ export class WebAbility extends WebBaseAbility {
     } catch (exception) {
       LogUtil.error(TAG, 'Failed to set the style of button: ' + JSON.stringify(exception));
     }
+  }
+
+  private notifyWindowStatusChange(status: window.WindowStatusType) {
+    this.nativeContext.OnWindowStatusChange(this.xcomponentId, status);
+
+    if (status === window.WindowStatusType.MINIMIZE || this.deviceModeChangeEvent === undefined) {
+      return;
+    }
+    LogUtil.info(TAG, 'Send device mode change event, xcomponentId: ' +
+      this.xcomponentId + ', deviceModeChangeEvent: ' +
+      this.deviceModeChangeEvent + ', status: ' + status);
+    this.nativeContext.OnDeviceModeChange(this.xcomponentId, this.deviceModeChangeEvent, status);
+    this.setDeviceModeChangeEvent(undefined);
   }
 };

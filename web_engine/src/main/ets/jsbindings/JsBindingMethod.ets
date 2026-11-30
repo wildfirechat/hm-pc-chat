@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import { AccessibilityAdapterBind } from '../jsbindings/AccessibilityAdapterBind';
+import { AutoUpdaterAdapterBind } from '../jsbindings/AutoUpdaterAdapterBind';
 import { AppLifecycleAdapterBind } from './AppLifecycleAdapterBind';
 import { AppWindowAdapterBind } from '../jsbindings/AppWindowAdapterBind';
 import { BluetoothAdapterBind } from '../jsbindings/BluetoothAdapterBind';
@@ -26,7 +27,6 @@ import { I18nAdapterBind } from '../jsbindings/I18nAdapterBind';
 import { IMFAdapterBind } from '../jsbindings/IMFAdapterBind';
 import { MediaAdapterBind } from '../jsbindings/MediaAdapterBind';
 import { MimeTypeAdapterBind } from '../jsbindings/MimeTypeAdapterBind';
-import { NativeMessagingAdapterBind } from '../jsbindings/NativeMessagingAdapterBind';
 import { NativeThemeAdapterBind } from '../jsbindings/NativeThemeAdapterBind';
 import { NotificationAdapterBind } from '../jsbindings/NotificationAdapterBind';
 import { PermissionManagerAdapterBind } from '../jsbindings/PermissionManagerAdapterBind.ets';
@@ -36,6 +36,7 @@ import { ProcessAdapterBind } from '../jsbindings/ProcessAdapterBind';
 import { RunningLockAdapterBind } from '../jsbindings/RunningLockAdapterBind';
 import { ScreenshotAdapterBind } from '../jsbindings/ScreenshotAdapterBind';
 import { ShapeDetectionAdapterBind } from '../jsbindings/ShapeDetectionAdapterBind';
+import { ShareAdapterBind } from '../jsbindings/ShareAdapterBind';
 import { SpeechAdapterBind } from '../jsbindings/SpeechAdapterBind';
 import { SubWindowAdapterBind } from '../jsbindings/SubWindowAdapterBind';
 import { SystemFloatingWindowAdapterBind } from './SystemFloatingWindowAdapterBind';
@@ -45,6 +46,7 @@ import { WebAppAdapterBind } from './WebAppAdapterBind';
 export class JsBindingMethod {
   static bind() {
     AccessibilityAdapterBind.bind();
+    AutoUpdaterAdapterBind.bind();
     AppLifecycleAdapterBind.bind();
     AppWindowAdapterBind.bind();
     BluetoothAdapterBind.bind();
@@ -68,7 +70,6 @@ export class JsBindingMethod {
     IMFAdapterBind.bind();
     MediaAdapterBind.bind();
     MimeTypeAdapterBind.bind();
-    NativeMessagingAdapterBind.bind();
     NativeThemeAdapterBind.bind();
     NotificationAdapterBind.bind();
     PermissionManagerAdapterBind.bind();
@@ -78,6 +79,7 @@ export class JsBindingMethod {
     RunningLockAdapterBind.bind();
     ScreenshotAdapterBind.bind();
     ShapeDetectionAdapterBind.bind();
+    ShareAdapterBind.bind();
     SpeechAdapterBind.bind();
     StatusBarManagerAdapterBind.bind();
     SubWindowAdapterBind.bind();
