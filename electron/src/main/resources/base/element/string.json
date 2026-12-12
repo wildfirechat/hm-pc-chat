@@ -45,8 +45,8 @@
       "value": "StatelessAbility"
     },
     {
-      "name": "OpenNewWindow_label",
-      "value": "OpenNewWindow"
+      "name": "OpenMainWindow_label",
+      "value": "Open Main Window"
     }
   ]
 }

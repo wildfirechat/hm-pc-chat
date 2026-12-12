@@ -1,16 +1,13 @@
 {
   "shortcuts": [
     {
-      "shortcutId": "OpenNewWindow",
-      "label": "$string:OpenNewWindow_label",
+      "shortcutId": "OpenMainWindow",
+      "label": "$string:OpenMainWindow_label",
       "wants": [
         {
-          "bundleName": "com.huawei.ohos_electron",
+          "bundleName": "cn.wildfirechat.messager.pc",
           "moduleName": "electron",
-          "abilityName": "EntryAbility",
-          "parameters": {
-            "openInNewWindow": "true"
-          }
+          "abilityName": "EntryAbility"
         }
       ]
     }

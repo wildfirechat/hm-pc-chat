@@ -29,8 +29,8 @@
       "value": "应用状态栏"
     },
     {
-      "name": "OpenNewWindow_label",
-      "value": "打开新窗口"
+      "name": "OpenMainWindow_label",
+      "value": "打开主窗口"
     }
   ]
 }
