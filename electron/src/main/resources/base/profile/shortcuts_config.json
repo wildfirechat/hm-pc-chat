@@ -1,15 +1,4 @@
 {
   "shortcuts": [
-    {
-      "shortcutId": "OpenMainWindow",
-      "label": "$string:OpenMainWindow_label",
-      "wants": [
-        {
-          "bundleName": "cn.wildfirechat.messager.pc",
-          "moduleName": "electron",
-          "abilityName": "EntryAbility"
-        }
-      ]
-    }
   ]
 }
